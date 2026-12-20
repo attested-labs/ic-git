@@ -416,7 +416,8 @@ refuse "  ...and not rejected" "$OUT" 'rejected'
 # The deploy branch moves forward only: a push that deletes it is refused,
 # or a delete and a create would put any history on it.
 expect "a push deleting the deploy branch is refused" "$(git -C "$W" push "$PURL" :main 2>&1 || true)" 'remote rejected.*deploy branch is not deleted'
-# A push naming a ref outside refs/, which no git client sends: the
+# A push naming a ref outside refs/, which no git client sends (since
+# 2026-12 held to git's whole check-ref-format, store::check_ref_name): the
 # request is refused as it is read, with the reason, and charged for its
 # bytes, as every push taken in is (since 2026-11; before, nothing was
 # charged, and before that it was charged and then trapped where the ref
@@ -424,7 +425,7 @@ expect "a push deleting the deploy branch is refused" "$(git -C "$W" push "$PURL
 ten_balance() { ic "$TEN" get_account "(principal \"$T\")" --query | sed -n 's/.*balance = \([0-9_]*\).*/\1/p' | tr -d _; }
 python3 -c 'import sys; l = b"%s %s HEAD\0 report-status\n" % (b"0" * 40, sys.argv[1].encode()); sys.stdout.buffer.write(b"%04x" % (len(l) + 4) + l + b"0000")' "$(git -C "$W" rev-parse HEAD)" >"$WORK/badref.bin"
 BALR=$(ten_balance)
-expect "a push naming a ref outside refs/ is refused, with the reason" "$(curl -s -u "ic:$PLAIN" -H 'Content-Type: application/x-git-receive-pack-request' --data-binary "@$WORK/badref.bin" "http://$HOST/e2e-app.git/git-receive-pack" | tr -d '\0')" 'unpack HEAD: a ref is pushed under refs/'
+expect "a push naming a ref outside refs/ is refused, with the reason" "$(curl -s -u "ic:$PLAIN" -H 'Content-Type: application/x-git-receive-pack-request' --data-binary "@$WORK/badref.bin" "http://$HOST/e2e-app.git/git-receive-pack" | tr -d '\0')" 'unpack "HEAD" is not a ref name git takes: a ref is kept under refs/'
 expect "  ...and costs its bytes" "$(ten_balance)" "^$((BALR - 100000000 - 5000 * $(wc -c <"$WORK/badref.bin")))\$"
 ic "$TEN" set_require_signed_push '("e2e-app", true)' >/dev/null
 commit site/c.txt c v3
