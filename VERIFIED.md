@@ -48,6 +48,57 @@ records it under `git_canister`.
 | 2026-12-08 | `0dda441` | `v0.3.25` | `d921a11ae972adc57febbec6a9abe2889bf82e8ae7ccc5ddba91729ab9a3c2af` (gz) | MATCH, 2026-12-08 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 48111716607](https://github.com/DrJesseGlass/ic-git/actions/runs/48111716607), identical hash; installed by governor egbya's proposal 7 |
 | 2026-12-09 | `aba98c7` | `v0.3.26` | `35b9fcfe8e0afe3e3ddb51e14ad850d8d2a974cdb1be1b3971b8d5c56955487c` (gz) | MATCH, 2026-12-09 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 48345165977](https://github.com/DrJesseGlass/ic-git/actions/runs/48345165977), identical hash; installed by governor egbya's proposal 8, and again by its successor kdnwp's proposal 1 |
 | 2026-12-13 | `20f52b6` | `v0.3.28` | `99b403b38ca464c3f04d16f759d94cf7c54f0467ddfd379e21c89d5b610451cb` (gz) | MATCH, 2026-12-13 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 49385027265](https://github.com/DrJesseGlass/ic-git/actions/runs/49385027265), identical hash; installed by governor kdnwp's proposal 2 |
+| 2026-12-20 | `07ffc32` | `v0.3.29` | `cc4f05d2a42e89b822d0d1f4405677be39d40f4ec84a3ba342fddf5a0e9135c3` (gz) | MATCH, 2026-12-20 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 50676542936](https://github.com/attested-labs/ic-git/actions/runs/50676542936), identical hash; installed by governor kdnwp's proposal 3 |
+
+## v0.3.29, both canisters -- 2026-12-20
+
+Both canisters from one tag, `07ffc32`, the merge of #286: the fifteen
+SECURITY.md residuals marked fix. Nine are in the canisters. The
+authority (#283): an approval withdrawn while a deploy builds stops its
+install; a status, a queued job or a day's count only for a repo it
+created; a staged reply from the git side held to
+`wire::MAX_STAGED_BYTES` before any piece is asked for; a branch name a
+feed entry quotes held to what a ref could be; a site record held to the
+site root it set (a root set before this release is taken from the
+first site record after it); a fee cap that would overflow refused. The
+git canister (#285): object ids hashed with SHA-1 collision detection;
+ref names held to git's check-ref-format; a tag followed by its first
+line, not inflated whole; and no reply staged past the same bound
+(#283). Both take the dependency updates of #278 (ic-certification
+4.0.2, candid 0.10.42, ic-cdk 0.20.4), which also move the site host
+module, though `canisters/site` and `crates/serve` did not change. The
+other six were in the tools and the browser (#282, #284).
+
+The pinned container, which now fetches dfx as its release archive
+checked by sha256 (#284), built `07ffc32` to `cc4f05d2...35c3` (gz; raw
+`23821715...c80d`) for the authority, `b3380861...074d` (gz; raw
+`2f6fb7cf...cdcc`) for the git canister and `6e3bff16...bf38` (gz; raw
+`d3596dd5...f4d1`) for the site host module the git canister embeds;
+the same recipe had rebuilt v0.3.28 to both of its live modules first.
+CI built the tag on a GitHub Actions x86_64 runner ([run 50676542936](https://github.com/attested-labs/ic-git/actions/runs/50676542936)) and agreed
+byte for byte on every module. The combined build, the rollback
+artifact, built to `34cdc358...fd9a`; the tree's governor to
+`9416523c...d2b6`, which neither governor runs. The e2e, split, with
+the upgrade from v0.3.28: 505/1 on the tree of #283 to #285, the one a
+check still expecting the old wording of the ref-name refusal (#286),
+then 506/0 on `07ffc32`.
+
+The git canister went first: neither half needs the other's new code.
+Git governor b53er's proposal 3 (755.5 G cycles read before), two
+chunks, one approval; the authority, still at v0.3.28, published
+`ic-git#git` (commit `07ffc32`, `b3380861...074d`) in Sepolia tx
+`0x17d1bcc8...1caf`, block 12379739, and `ic-git#site-host` (commit
+`07ffc32`, `6e3bff16...bf38`) in tx `0xa4a6a9a9...8881`, block
+12379740, and the git canister upgraded ic-vote's site host
+(`jbylq-daaaa-aaaab-ahhla-cai`) to that module. Then governor kdnwp's
+proposal 3 (2,702.5 G read before), three chunks, one approval, cast
+by `tools/governor.sh vote`, which now shows the certified proposal
+first; the new code published `ic-git#canister` (commit `07ffc32`,
+`cc4f05d2...35c3`) in tx `0x3e23df61...a29d`, block 12379759. After: a
+clone of ic-git from the raw host fsck-clean (4,007 objects),
+`/api/ic-git/pulls` answering, ic-git.com and the site host served,
+`tools/verify.mjs` VERIFIED for ic-git and ic-vote, and
+`tools/check-module-hash.sh` MATCH for both canisters and both governors.
 
 ## v0.3.28, both canisters -- 2026-12-13
 
@@ -922,6 +973,7 @@ sites are read from and keeps v0.3.8.
 | 2026-12-05 | `248cb37` | `v0.3.23` | `0527b27cfd754913f3a4762ec2fcc678687021458b659b22b6f3dfb93c77b810` (gz) | MATCH, 2026-12-05 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 47413717413](https://github.com/DrJesseGlass/ic-git/actions/runs/47413717413), identical hash; installed by git governor eba6u's proposal 3 |
 | 2026-12-09 | `aba98c7` | `v0.3.26` | `becf16f2246a9c38884f59c557f23217b7b8521880543ae9b7b605da0e6ddcce` (gz) | MATCH, 2026-12-09 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 48345165977](https://github.com/DrJesseGlass/ic-git/actions/runs/48345165977), identical hash; installed by git governor eba6u's proposal 4, and again by its successor b53er's proposal 1 |
 | 2026-12-13 | `20f52b6` | `v0.3.28` | `cfd036eccff53816777e70a0d9f188bf123daab544ba63346349aab111282d87` (gz) | MATCH, 2026-12-13 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 49385027265](https://github.com/DrJesseGlass/ic-git/actions/runs/49385027265), identical hash; installed by git governor b53er's proposal 2 |
+| 2026-12-20 | `07ffc32` | `v0.3.29` | `b3380861a458ace826a37e9646c8220ddebc8d63e6ce5f655397a4981f49074d` (gz) | MATCH, 2026-12-20 | deployer (pinned container, macOS arm64 host under emulation); GitHub Actions amd64 runner, [run 50676542936](https://github.com/attested-labs/ic-git/actions/runs/50676542936), identical hash; installed by git governor b53er's proposal 3 |
 
 The pinned container built `28288c9`, the merge of #135, to
 `d5b5bba7...49a7` (gz; raw `f25d202c...98fd`) for the git canister;
