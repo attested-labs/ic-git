@@ -232,6 +232,12 @@ nowhere tenants are served (#207) and knows the console's domain
 (#208). The November loader it replaced pinned the governors handed
 over on 2026-11-29, so from then it judged both canisters ungoverned
 (warned, never blocked).
+The 2026-12-20 release carries the core as package 1.3.0, with the
+release that fixed the residuals SECURITY.md marked fix (v0.3.29,
+VERIFIED.md): it runs a page only under the policy it pinned, written
+ahead of the page as a meta CSP, and refuses a page it has no policy
+for; and a registry record read through the RPC endpoint is read only
+once the endpoint says it is on the pinned chain.
 
 | Date | Commit | sha256 of loader/index.html | Registry tx |
 |---|---|---|---|
@@ -239,3 +245,4 @@ over on 2026-11-29, so from then it judged both canisters ungoverned
 | 2026-09-29 | `056d0bf671b8a85bbb07e3551068ce8b85080ffd` | `5e3647d3672b7ee810c14e7b389d0bbd72bdf637b0f0434f4a6294063dde3cac` | [`0x8c3db364f11560ac786be014a984ab231131d6833001517e721eb8bac45198b9`](https://sepolia.etherscan.io/tx/0x8c3db364f11560ac786be014a984ab231131d6833001517e721eb8bac45198b9) (Sepolia, block 11809493) |
 | 2026-11-16 | `64a6c75730a9586598d18a171e7f9146faf19f0f` | `87cc9796953a0db99712b5bea0c5afbff4a684db639fff07c5d50b329a740061` | [`0x887d88c196966b644785ce8d1814e963b4bb3a25ec265cdef59822f416b9ad78`](https://sepolia.etherscan.io/tx/0x887d88c196966b644785ce8d1814e963b4bb3a25ec265cdef59822f416b9ad78) (Sepolia, block 12147943) |
 | 2026-12-09 | `9eba15d8a0da6afbfcbac65217240cada276a89c` | `727c770581a4f7c01e6cb8ea594b806ddc1e8eaff4471ecc069b44e5815a51eb` | [`0x7e44a9194717daf09e806671c013646ee80e701023103d89140dd1df22e18da0`](https://sepolia.etherscan.io/tx/0x7e44a9194717daf09e806671c013646ee80e701023103d89140dd1df22e18da0) (Sepolia, block 12304140) |
+| 2026-12-20 | `ec23b91ab9f9a672027fbcf1441d88e4bc1cae0b` | `f6c10ca629e82af2dc9e309ce881a81b41b33595db3facb43270131a0d0f4ae1` | [`0x7f054a2c7ee5bb2051254178e75b620f799075284a91c708e8bd94cea4ae6042`](https://sepolia.etherscan.io/tx/0x7f054a2c7ee5bb2051254178e75b620f799075284a91c708e8bd94cea4ae6042) (Sepolia, block 12379984) |
