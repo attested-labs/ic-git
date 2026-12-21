@@ -168,8 +168,10 @@ what it loads, so a page needs exactly one response checked: its own.
 
 From the verified page, `derivePolicy` builds the Content-Security-Policy
 that admits only that page's scripts and styles: inline ones by the
-sha256 of their text, external scripts by their `integrity` hashes, plus
-`object-src 'none'`, `frame-src 'none'`, `base-uri 'none'`. External
+sha256 of their text, external scripts by their `integrity` hashes, each
+integrity an inline import map gives (from core 1.4.0), and an empty
+`<style>` by the hash of the empty text, plus `object-src 'none'`,
+`frame-src 'none'`, `base-uri 'none'`. External
 stylesheets cannot be pinned (Chrome takes no hash for one, and a URL pins
 nothing once the markup can be altered), so a site inlines its CSS --
 ic-vote does at staging. Check E and `derivePolicy` are one walk over the
@@ -471,9 +473,10 @@ decoded as other text.
   reach, and the policy still governs it. Admitting by hash and nothing
   else, it refuses (measurement 10): `eval`, `new Function` and string
   timers; compiling WebAssembly; workers and service workers; `import()`,
-  and a module's static imports unless a `<link rel=modulepreload>` pins
-  the file -- a pinned module with an unpinned import does not run at
-  all; a script or `<style>` the code adds, unless its text is one the
+  and a module's static imports, unless a `<link rel=modulepreload>` or
+  the page's import map pins the file (measurement 20) -- a pinned module
+  with an unpinned import does not run at all; a script or `<style>` the
+  code adds, unless its text is one the
   page was published with or it carries a pinned `integrity`; an added
   stylesheet link; `style=` and `on...` attributes however they are set
   (`setAttribute`, `innerHTML`); frames and `<base>`. It leaves alone the
@@ -481,7 +484,55 @@ decoded as other text.
   functions, `fetch`, and images. Nothing announces a refusal: the page
   loads, the call throws or does nothing, and the browser's console names
   the directive. A site that needs one of these does not work under the
-  extensions until it stops needing it.
+  extensions until it stops needing it. A build that loads its code by
+  `import()` or by a loader is made to work by pinning it ("Building a
+  site to be checked", below).
+
+## Building a site to be checked
+
+A modern app's build loads most of its code after the page. Vite loads
+it by `import()`, and webpack (so Next.js) adds `<script>` tags as it
+needs them. Its page gives none of those files an `integrity`, so check
+E refuses the page ("no enforceable integrity"), or the policy refuses
+what it loads. Nor can the policy pin a stylesheet linked from the page.
+`node tools/pin-site.mjs <dist>`, run on the build output before it is
+committed, rewrites each `.html` file in place so that every file the
+page can load is pinned:
+
+1. **An import map** gives the integrity of every `.js` file of the
+   build, by the URL the page asks for it at. A module loaded by
+   `import()`, or imported by one, takes its integrity from there, and
+   core 1.4.0 pins each. A file the map does not list stays refused, and
+   SRI refuses any other bytes at a listed URL.
+2. **Integrity on tags.** Every `<script src>`, `<link
+   rel=modulepreload>` and `<link rel=preload as=script>` naming a file
+   of the build gets that file's integrity.
+3. **Stylesheets inline.** Every stylesheet of the build goes inline, in
+   every page, as a `<style>` naming the file it came from (`data-href`),
+   with its relative `url()`s made absolute. All of them in every page,
+   since a page may add another page's stylesheet when it navigates.
+4. **A script for loaders**, first in the page and pinned like any other:
+   - a `<script>` or script preload that code inserts, naming a file of
+     the build, gets its integrity from the import map;
+   - a stylesheet link or preload of the build, already inline, is not
+     inserted, and is reported loaded.
+
+   It changes nothing else, and gives nothing to a file the build does
+   not hold.
+
+Measured on real builds, each served under the policy core 1.4.0 derives
+for its pages, in Chrome for Testing 159:
+- **Curve's frontend** (Vite; 366 modules, upstream d01f521e6b). Its
+  swap, pools and lending pages hydrate whole, with live data. The only
+  refusal is the clone detector's string `eval`.
+- **Liquity V2's frontend** (Next.js static export; 147 scripts, upstream
+  d262669ef3). Every page tried hydrates as the unpinned build does, with
+  no refusal.
+
+Still refused, as before: `eval` and `new Function`, WebAssembly,
+workers, `@import`, and any file of another host. `node
+tools/pinned-policy-test.mjs` checks what `pin-site.mjs` writes, and,
+given `--chrome` and `--firefox`, every case below in each browser.
 
 ## What the user sees
 
@@ -725,6 +776,31 @@ host:
 19. `scripting.registerContentScripts` with `persistAcrossSessions`, and
     dynamic `declarativeNetRequest` rules with `requestDomains`,
     `excludedRequestDomains` and `regexFilter`, work in both.
+
+Measured on 2026-12-21, in Chrome for Testing 159.0.8154.59 and Firefox
+162.0.1, headless, each case a page served under a policy of hash
+sources only, shaped as `derivePolicy` shapes it
+(`tools/pinned-policy-test.mjs`):
+
+20. An import map's `integrity` admits a module under a hash source in
+    both browsers. A module loaded by `import()`, the static import of
+    such a module, and the entry's own static import (with no
+    modulepreload) all run when the map gives their integrity and the
+    policy pins it. With no map, a file with other bytes than the map's
+    hash, or a hash the policy does not pin, the load fails. A
+    modulepreload added by code without an integrity does not keep the
+    import from running. A classic script added by code runs when its
+    `integrity` is set and pinned, and fails when it is not, or when its
+    bytes differ: pin-site's loader script sets it from the map.
+21. An empty `<style>`, admitted by the hash of the empty text, gets a
+    sheet: a rule added by `insertRule` applies. Text set as its
+    `textContent`, or appended as a text node, does not. Refused, the
+    element has no sheet, and styled-components throws (its error 17).
+22. A Content-Security-Policy of 37,083 bytes, set by a
+    `declarativeNetRequest` session rule (`modifyHeaders`, `set`), is
+    taken and enforced in Chrome: a pinned inline script runs, and an
+    unpinned one does not. Curve's pinned page derives a policy of about
+    36 KB.
 
 ## The extension's own package, on chain
 

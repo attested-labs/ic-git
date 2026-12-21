@@ -52,7 +52,7 @@ const VOCAB = [
   '<script>', '</script>', '<Script >', '</SCRIPT >', '<script/>', '<script src=a.js integrity=sha384-abc>', '<script src=a.js>',
   '<script type=module>', '<script type="text/plain">', '<script type="application/json" src=d.json>', '<script nomodule>',
   '<script for=window event=onload>', '<script for=x event=y>', '<script language=vbscript>', '<script type="">', '<script type=" text/javascript ">',
-  '<script type=importmap>', '<script type=speculationrules>', '<script type="text/&#106;avascript">', '<script src=a.js integrity=SHA384-abc>',
+  '<script type=importmap>', '<script type=importmap>{"integrity":{"/a.js":"sha384-abc","/b.js":"SHA384-x"}}', '<script type=speculationrules>', '<script type="text/&#106;avascript">', '<script src=a.js integrity=SHA384-abc>',
   '<style>', '</style>', '<!--', '-->', '--!>', '<!-->', '<!--->', '<![CDATA[', ']]>', '<!doctype html>', '<?pi', '?>', '</>', '</ x>',
   '<title>', '</title>', '<textarea>', '</textarea>', '<xmp>', '</xmp>', '<noembed>', '</noembed>', '<noframes>', '</noframes>',
   '<template>', '</template>', '<noscript>', '</noscript>', '<plaintext>',
@@ -160,10 +160,18 @@ if (bin) {
     // element is not where the page wrote it.
     const sorted = (scripts, styles) => [scripts, styles].map(l => [...new Set(l)].sort().join(' ') || "'none'").join(' | ');
     const fromDom = async doc => {
-      const scripts = [], styles = [];
+      // Every policy pins the empty text's hash (an empty <style>), and
+      // the integrity an inline import map gives.
+      const scripts = [], styles = ["'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='"];
       for (const el of each(doc, true)) {
         if (el.namespaceURI !== HTML) continue;
         if (el.localName === 'script' && el.getRootNode() === doc && kind(el)) scripts.push(...(el.hasAttribute('src') ? pins(el.getAttribute('integrity')) : [await hash(el.textContent)]));
+        if (el.localName === 'script' && el.getRootNode() === doc && kind(el) === 'importmap' && !el.hasAttribute('src')) {
+          try {
+            const g = JSON.parse(el.textContent).integrity;
+            if (g && typeof g === 'object' && !Array.isArray(g)) for (const v of Object.values(g)) if (typeof v === 'string') scripts.push(...pins(v));
+          } catch (_) {}
+        }
         if (el.localName === 'link' && el.hasAttribute('href') && rels(el).includes('modulepreload')) scripts.push(...pins(el.getAttribute('integrity')));
         if (el.localName === 'style') styles.push(await hash(el.textContent));
       }

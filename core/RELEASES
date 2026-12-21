@@ -62,3 +62,13 @@
   on another chain could answer for the registry (SECURITY.md, "Known
   residuals"). A read from such an endpoint is refused, which 1.2.0
   took, hence the minor. Nothing else changes.
+
+1.4.0 d1d9dae5df36a0017311031943628e23a6ec5a13e687e4cf1ce66c4edc6dffd6 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  derivePolicy pins two things more, so a page built with
+  tools/pin-site.mjs runs under the pinned policy whole: each enforceable
+  integrity an inline import map gives (a module loaded by import(), or
+  statically imported by one), and the hash of the empty text, which
+  admits an empty <style> for a CSS-in-JS library to fill through its
+  sheet. Check E accepts and refuses the same pages as 1.3.0, and the
+  canister's read_page with it. Measured in Chrome 159 and Firefox 162
+  (docs/EXTENSION.md, "Measurements", 20 and 21).

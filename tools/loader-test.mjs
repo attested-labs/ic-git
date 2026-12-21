@@ -324,22 +324,24 @@ const pinnedPages = [];
   const J = 'sha512-' + 'A'.repeat(86) + '==';
   const page = 'https://example.raw.icp0.io/site/r/';
   const tail = "; object-src 'none'; frame-src 'none'; base-uri 'none'";
-  const none = "script-src 'none'; style-src 'none'" + tail, one = `script-src ${h('x()')}; style-src 'none'` + tail;
+  // The empty text's hash, which every policy pins for an empty <style>.
+  const E = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
+  const none = `script-src 'none'; style-src ${E}` + tail, one = `script-src ${h('x()')}; style-src ${E}` + tail;
   const policy = t => Verifier.derivePolicy(new TextEncoder().encode(t), page);
   const cases = [
-    ['nothing to run', '<p>hi</p>', "script-src 'none'; style-src 'none'" + tail],
+    ['nothing to run', '<p>hi</p>', `script-src 'none'; style-src ${E}` + tail],
     ['inline script and style, in order', '<style>a{}</style><script>x()</script><script>y()</script>',
-      `script-src ${h('x()')} ${h('y()')}; style-src ${h('a{}')}` + tail],
-    ['CRLF and CR become LF before hashing', '<script>a()\r\nb()\rc()</script>', `script-src ${h('a()\nb()\nc()')}; style-src 'none'` + tail],
-    ['uppercase tags, original text hashed', '<SCRIPT>Go()</SCRIPT>', `script-src ${h('Go()')}; style-src 'none'` + tail],
-    ['external script by every integrity token', `<script src=a.js integrity="${I} ${J}?x"></script>`, `script-src '${I}' '${J}'; style-src 'none'` + tail],
+      `script-src ${h('x()')} ${h('y()')}; style-src ${E} ${h('a{}')}` + tail],
+    ['CRLF and CR become LF before hashing', '<script>a()\r\nb()\rc()</script>', `script-src ${h('a()\nb()\nc()')}; style-src ${E}` + tail],
+    ['uppercase tags, original text hashed', '<SCRIPT>Go()</SCRIPT>', `script-src ${h('Go()')}; style-src ${E}` + tail],
+    ['external script by every integrity token', `<script src=a.js integrity="${I} ${J}?x"></script>`, `script-src '${I}' '${J}'; style-src ${E}` + tail],
     ['an external stylesheet, even with integrity', `<link rel="Stylesheet" href="./s.css" integrity="${I}">`, /external stylesheet/],
-    ['modulepreload by integrity', `<link rel=modulepreload href=m.js integrity="${I}">`, `script-src '${I}'; style-src 'none'` + tail],
-    ['same script twice, pinned once', '<script>x()</script><script>x()</script>', `script-src ${h('x()')}; style-src 'none'` + tail],
-    ['a script in a comment is not pinned', '\x3c!-- <script>no()</script> --><script>yes()</script>', `script-src ${h('yes()')}; style-src 'none'` + tail],
-    ['a script in an attribute value is not pinned', '<p title="<script>no()</script>"><script>yes()</script>', `script-src ${h('yes()')}; style-src 'none'` + tail],
-    ['a script in a title is not pinned', '<title><script>no()</script></title><script>yes()</script>', `script-src ${h('yes()')}; style-src 'none'` + tail],
-    ['a <script-x> element is not a script', '<script-x>no()</script-x>', "script-src 'none'; style-src 'none'" + tail],
+    ['modulepreload by integrity', `<link rel=modulepreload href=m.js integrity="${I}">`, `script-src '${I}'; style-src ${E}` + tail],
+    ['same script twice, pinned once', '<script>x()</script><script>x()</script>', `script-src ${h('x()')}; style-src ${E}` + tail],
+    ['a script in a comment is not pinned', '\x3c!-- <script>no()</script> --><script>yes()</script>', `script-src ${h('yes()')}; style-src ${E}` + tail],
+    ['a script in an attribute value is not pinned', '<p title="<script>no()</script>"><script>yes()</script>', `script-src ${h('yes()')}; style-src ${E}` + tail],
+    ['a script in a title is not pinned', '<title><script>no()</script></title><script>yes()</script>', `script-src ${h('yes()')}; style-src ${E}` + tail],
+    ['a <script-x> element is not a script', '<script-x>no()</script-x>', `script-src 'none'; style-src ${E}` + tail],
     ['external script without integrity', '<script src=a.js></script>', /no enforceable integrity/],
     ['a script inside svg', '<svg><script>x()</script></svg>', /inside <svg> or <math>/],
     ['a style inside math', '<math><style>a{}</style></math>', /inside <svg> or <math>/],
@@ -370,12 +372,18 @@ const pinnedPages = [];
     ['a JavaScript type with parameters is a data block', '<script type="text/javascript; charset=utf-8">no()</script>', none],
     ['a type of only spaces is a data block', '<script type=" ">no()</script>', none],
     ['an empty type, a padded type and a language run', '<script type="">a()</script><script type=" Text/JavaScript ">b()</script><script language=JavaScript1.2>c()</script>',
-      `script-src ${h('a()')} ${h('b()')} ${h('c()')}; style-src 'none'` + tail],
+      `script-src ${h('a()')} ${h('b()')} ${h('c()')}; style-src ${E}` + tail],
     ['a language that is not JavaScript is not pinned', '<script language=vbscript>no()</script>', none],
-    ['type wins over language', `<script type=module language=vbscript src=m.js integrity="${I}"></script>`, `script-src '${I}'; style-src 'none'` + tail],
-    ['a module with nomodule runs', `<script type=module nomodule src=m.js integrity="${I}"></script>`, `script-src '${I}'; style-src 'none'` + tail],
+    ['type wins over language', `<script type=module language=vbscript src=m.js integrity="${I}"></script>`, `script-src '${I}'; style-src ${E}` + tail],
+    ['a module with nomodule runs', `<script type=module nomodule src=m.js integrity="${I}"></script>`, `script-src '${I}'; style-src ${E}` + tail],
     ['an inline module', '<script type=module>x()</script>', /inline <script type=module>/],
-    ['an import map is pinned', '<script type=importmap>{}</script>', `script-src ${h('{}')}; style-src 'none'` + tail],
+    ['an import map is pinned', '<script type=importmap>{}</script>', `script-src ${h('{}')}; style-src ${E}` + tail],
+    ['the integrity an import map gives is pinned after the scripts', `<script type=importmap>{"integrity":{"/a.js":"${I}","./b.js":"${J}?x"}}</script><script>x()</script>`,
+      `script-src ${h(`{"integrity":{"/a.js":"${I}","./b.js":"${J}?x"}}`)} ${h('x()')} '${I}' '${J}'; style-src ${E}` + tail],
+    ['an import map that does not parse pins only its text', '<script type=importmap>{"integrity":</script>', `script-src ${h('{"integrity":')}; style-src ${E}` + tail],
+    ['an import map integrity that is not enforceable, or not a string, is not pinned', `<script type=importmap>{"integrity":{"/a.js":"SHA384-x","/b.js":["${I}"],"/c.js":"md5-x"}}</script>`,
+      `script-src ${h(`{"integrity":{"/a.js":"SHA384-x","/b.js":["${I}"],"/c.js":"md5-x"}}`)}; style-src ${E}` + tail],
+    ['an import map in a data block gives nothing', `<script type=application/json>{"integrity":{"/a.js":"${I}"}}</script>`, `script-src 'none'; style-src ${E}` + tail],
     ['a handler for something else is not pinned', '<script for=document event=onclick>no()</script><script for=" Window " event="onload()">x()</script>', one],
     ['a type holding a character reference', '<script type="text/&#106;avascript">x()</script>', /character reference/],
     ['a script inside a template', '<template><script>x()</script></template>', /inside <template>/],
@@ -608,7 +616,7 @@ async function domCases(bin) {
       const b64 = a => btoa(String.fromCharCode(...a));
       const h = async t => "'sha256-" + b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))) + "'";
       const ints = v => (v || '').split(/[ \\t\\n\\r\\f]+/).map(t => t.split('?')[0]).filter(t => /^sha(256|384|512)-[A-Za-z0-9+\\/]+={0,2}$/.test(t)).map(t => "'" + t + "'");
-      const scripts = [], styles = [];
+      const scripts = [], styles = ["'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='"], mapped = [];
       // Whether a script runs, from the attributes as the parser decoded
       // them: a data block, a nomodule script and a handler for another
       // event do not.
@@ -628,11 +636,18 @@ async function domCases(bin) {
         if (el.localName === 'script' && !runs(el)) continue;
         if (el.localName === 'link' || el.hasAttribute('src')) scripts.push(...ints(el.getAttribute('integrity')));
         else scripts.push(await h(el.textContent));
+        // An inline import map: the integrity it gives, pinned after the scripts.
+        if (el.localName === 'script' && !el.hasAttribute('src') && /^importmap$/i.test(strip(el.getAttribute('type') || ''))) {
+          try {
+            const g = JSON.parse(el.textContent).integrity;
+            if (g && typeof g === 'object' && !Array.isArray(g)) for (const v of Object.values(g)) if (typeof v === 'string') mapped.push(...ints(v));
+          } catch (_) {}
+        }
       }
       if (doc.querySelector('link[rel~="stylesheet" i][href]')) return 'refused: external stylesheet';
       for (const el of doc.querySelectorAll('style')) styles.push(await h(el.textContent));
       const s = l => [...new Set(l)].join(' ') || "'none'";
-      return 'script-src ' + s(scripts) + '; style-src ' + s(styles) + "; object-src 'none'; frame-src 'none'; base-uri 'none'";
+      return 'script-src ' + s([...scripts, ...mapped]) + '; style-src ' + s(styles) + "; object-src 'none'; frame-src 'none'; base-uri 'none'";
     }`;
     // The same on the fixed pages derivePolicy pins: the browser's parser
     // finds the scripts and styles it found, and no others.

@@ -215,6 +215,13 @@ canister is read, and a site host found so is covered from then on.
 Nothing in the loader changed: it runs a page on its own origin, which a
 site host exists to give up.
 
+A whole app's page did not pass check E until core 1.4.0 (2026-12-21):
+its build loads its code by `import()` or a loader, with no `integrity`
+for any of it. `tools/pin-site.mjs` pins such a build before it is
+committed, and the core pins what its import map lists. Curve's and
+Liquity V2's builds run whole under the pinned policy (docs/EXTENSION.md,
+"Building a site to be checked").
+
 ## 2. Bodies past the reply limit
 
 ### What the gateway verifies

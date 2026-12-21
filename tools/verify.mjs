@@ -310,7 +310,7 @@ function readPage(page) {
   const text = page.replace(/\r\n?/g, "\n");
   // ASCII-only lowercasing, mirroring the canister's to_ascii_lowercase.
   const hay = text.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  const scripts = [], styles = [];
+  const scripts = [], styles = [], maps = [];
   const lost = (where) => ({ why: `cannot follow the page after ${where}: how the browser parses from there is ambiguous` });
 
   // Tokenize one tag's attributes the way the browser does: a new attribute
@@ -526,6 +526,10 @@ function readPage(page) {
         // shadow root; and which end tag closes one is not followed.
         if (templates) return { why: "<script> inside <template> cannot be pinned: whether it runs is ambiguous" };
         scripts.push(...(get("src") !== undefined ? pins : [{ text: text.slice(i, end) }]));
+        // An inline import map's text, for derivePolicy to read the
+        // integrity it gives. It decides nothing here: a page is accepted
+        // or refused as the canister's read_page decides.
+        if (kind === "importmap" && get("src") === undefined) maps.push(text.slice(i, end));
       }
     }
     if (name === "style") {
@@ -545,7 +549,7 @@ function readPage(page) {
     }
     i = end;
   }
-  return { why: null, scripts, styles, open: foreign !== null || select };
+  return { why: null, scripts, styles, maps, open: foreign !== null || select };
 }
 
 function unverifiableSubresource(servedPath, body) {
