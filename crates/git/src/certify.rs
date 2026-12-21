@@ -1451,8 +1451,8 @@ pub(crate) fn witness(path: &str, host: Option<&str>, method: &str, chunk: usize
 /// header, which names the chunk asked for (site.rs `chunk_asked`).
 pub fn attach(url: &str, host: Option<&str>, method: &str, range: Option<&str>, res: &mut HttpResponse) {
     let Some(cert) = data_certificate() else { return };
-    let path = ic_dev_kit_rs::http::extract_path(url);
-    let Some((expr_path, tree, kind)) = witness(path, host, method, site::chunk_asked(range)) else { return };
+    let path = ic_git_serve::request_path(url);
+    let Some((expr_path, tree, kind)) = witness(&path, host, method, site::chunk_asked(range)) else { return };
     set_expression(res, kind.text());
     res.headers.push(certificate_header(&cert, &tree, &expr_path));
 }

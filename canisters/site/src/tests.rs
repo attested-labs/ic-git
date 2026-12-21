@@ -139,6 +139,31 @@ fn a_commit_is_served_and_certified() {
     assert_eq!((st.pages, st.next, st.error), (7, None, None));
 }
 
+/// A browser asks for a file whose name needs escaping (Next.js names its
+/// dynamic routes' folders `[param]`) percent-encoded; the gateway checks
+/// the answer at the decoded path, and the host reads the page there too.
+#[test]
+fn a_page_is_found_by_its_decoded_path() {
+    fresh();
+    let pages = vec![
+        page("", "out/index.html", b"<h1>home</h1>"),
+        page("[pool]/layout.js", "out/[pool]/layout.js", b"export const pool = 1;"),
+        page("a b.txt", "out/a b.txt", b"spaced"),
+        page("200.html", "out/200.html", b"<div id=app></div>"),
+    ];
+    assert_eq!(release("cd", pages), Ok(true));
+    for url in ["/%5Bpool%5D/layout.js", "/%5bpool%5d/layout.js?v=1", "/[pool]/layout.js"] {
+        let res = get(url);
+        assert_eq!((res.status_code, res.body.as_slice()), (200, &b"export const pool = 1;"[..]), "{url}");
+        assert_eq!(header(&res, "X-Ic-Git-Path"), Some("out/[pool]/layout.js"), "{url}");
+    }
+    assert!(serve::certified("/[pool]/layout.js", "GET", None), "certified at the path the gateway checks");
+    assert_eq!(get("/a%20b.txt").body, b"spaced");
+    assert!(serve::certified("/a b.txt", "GET", None));
+    // An escape that is not UTF-8 is no page: the fallback.
+    assert_eq!(get("/%FF").body, b"<div id=app></div>");
+}
+
 #[test]
 fn a_large_commit_is_served_once_it_is_certified_whole() {
     fresh();

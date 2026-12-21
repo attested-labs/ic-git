@@ -119,13 +119,17 @@ enum Route {
 
 fn route(req: &HttpRequest) -> Route {
     let path = http::extract_path(&req.url);
+    // A site's pages, and the domains file, are found by the path the
+    // verifying gateway checks their certificates at: percent-decoded
+    // (site::request_path). Git and /api read the path as sent.
+    let site_path = site::request_path(&req.url);
     // On every host, a site's own domains included: whichever URL the
     // boundary nodes read it at, the list is the whole canister's.
     // A read is GET or HEAD: the certified answers (certify.rs) are the
     // same for both, and a HEAD answered otherwise would fail the
     // gateway's check against the entry at its URL.
     let read = req.method == "GET" || req.method == "HEAD";
-    if path == "/.well-known/ic-domains" {
+    if site_path == "/.well-known/ic-domains" {
         return if read { Route::Domains } else { Route::NotFound };
     }
     // A site at its own domain: the whole origin is the site, from its
@@ -138,7 +142,7 @@ fn route(req: &HttpRequest) -> Route {
             }
             return Route::Site {
                 repo,
-                path: site::domain_path(path).to_string(),
+                path: site::domain_path(&site_path).to_string(),
             };
         }
         site::HostOf::Unheld => return Route::NotFound,
@@ -167,11 +171,11 @@ fn route(req: &HttpRequest) -> Route {
     // included when it is empty: the answer for no such site is one
     // certified 404 (certify.rs), and the gateway holds that path family
     // to it.
-    if site::site_path(path).is_some() {
+    if site::site_path(&site_path).is_some() {
         if !read {
             return Route::NotFound;
         }
-        return Route::SiteUrl { path: path.to_string() };
+        return Route::SiteUrl { path: site_path.into_owned() };
     }
     let Some((repo, rest)) = path
         .strip_prefix('/')

@@ -17,3 +17,5 @@ candid = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 hex = "0.4"
+# Percent-decoding, as ic-http-certification reads a request's path.
+urlencoding = "2.1"
