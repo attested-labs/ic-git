@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ic-git verifier",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "minimum_chrome_version": "128",
   "description": "Checks ic-git sites against their on-chain record, runs only their verified scripts, and lets them call only approved canisters.",
   "permissions": [

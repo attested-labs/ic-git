@@ -927,6 +927,13 @@ that chain (`eth_chainId`), as a wallet's chain already was. Nothing
 else in the packages changed, and it asks for no new permission. The
 live suites passed against that release, strict: Chrome 79/79, Firefox
 61/61.
+0.7.0 carries the core as package 1.4.0 (#293): the policy also pins
+each integrity a page's import map gives, and an empty `<style>`, so a
+whole app built with `tools/pin-site.mjs` runs under it ("Building a
+site to be checked"). Check E accepts and refuses the same pages as in
+0.6.0. Nothing else in the packages changed, and it asks for no new
+permission. The live suites passed, strict: Chrome 79/79, Firefox
+61/61.
 
 | Date | Package | Version | Commit | sha256 of SHA256SUMS | Registry tx | Chrome store id |
 |---|---|---|---|---|---|---|
