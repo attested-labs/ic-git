@@ -843,6 +843,12 @@ site hosts ("Site hosts"). It asks for `scripting` in both, and in Chrome
 for `webRequest` and the `*.icp0.io` host, and needs Chrome 128. The
 live suites passed against that release, strict: Chrome 71/71, Firefox
 54/54. Submitted to both stores on 2026-12-15.
+0.6.0 carries the core as package 1.3.0, with the release that fixed
+the residuals SECURITY.md marked fix (v0.3.29, VERIFIED.md): a registry
+record read through the RPC endpoint, as it is when no wallet on the
+pinned chain is there, is read only once the endpoint says it is on
+that chain (`eth_chainId`), as a wallet's chain already was. Nothing
+else in the packages changed, and it asks for no new permission.
 
 | Date | Package | Version | Commit | sha256 of SHA256SUMS | Registry tx | Chrome store id |
 |---|---|---|---|---|---|---|
