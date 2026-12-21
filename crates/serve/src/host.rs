@@ -103,6 +103,35 @@ pub fn manifest_hash(pages: &[Page]) -> [u8; 32] {
 /// commit and the git canister, for a verifier.
 pub const WELL_KNOWN: &str = "/.well-known/ic-git-site";
 
+/// Where a site host lists its domains, one per line, for the IC's
+/// boundary nodes, which register a domain for a canister only if the
+/// canister lists it there.
+pub const DOMAINS: &str = "/.well-known/ic-domains";
+
+/// The most domains a site has (the git canister's limit,
+/// `MAX_SITE_DOMAINS`), and so the most a site host takes.
+pub const MAX_DOMAINS: usize = 8;
+
+/// Whether `name` is a domain as the git canister keeps one: checked
+/// there in full (ic_git_types::domains); here only its form, so a
+/// file of domains is one name a line. Lowercase letters, digits,
+/// hyphens and dots, at most 253 bytes, at least two labels, none empty.
+pub fn domain_form(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.contains('.')
+        && name.split('.').all(|l| !l.is_empty() && l.len() <= 63)
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+}
+
+/// The domains file: each name a line, sorted, no repeats.
+pub fn domains_file(domains: &[String]) -> String {
+    let mut all = domains.to_vec();
+    all.sort();
+    all.dedup();
+    all.into_iter().map(|d| d + "\n").collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

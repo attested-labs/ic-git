@@ -172,7 +172,8 @@ pub fn set_domains(repo: &str, domains: Vec<String>, proven: Vec<String>) -> Res
     // A site served at its domains is certified there, page by page, or
     // not served there at all (`too_large`): a list that adds a domain to
     // a site past that is refused. One that only gives some up is not.
-    if names.iter().any(|d| !cfg.domains.contains(d)) && !crate::certify::fits_at_domains(repo, names.len()) {
+    // A site with a host of its own is certified there, not here.
+    if names.iter().any(|d| !cfg.domains.contains(d)) && !hosted(repo) && !crate::certify::fits_at_domains(repo, names.len()) {
         return Err(format!(
             "{repo}'s site has more pages than are certified at {} domain(s) ({} files a site, {} entries at its domains, \
              one for each page, domain and method): it is served at /site/{repo}/ on the canister's raw host",
@@ -202,6 +203,25 @@ pub(crate) fn all_configs() -> Vec<(String, SiteConfig)> {
         .into_iter()
         .filter_map(|k| crate::kv::get_json(&k).map(|c| (k[SITE_PREFIX.len()..].to_string(), c)))
         .collect()
+}
+
+/// Whether the site is served from a host of its own (site_hosts.rs):
+/// then its domains are the host's to serve, and this canister neither
+/// serves nor certifies anything at them, nor lists them in its domains
+/// file. The site still holds them here, where the list is kept and
+/// proven.
+pub fn hosted(repo: &str) -> bool {
+    crate::site_hosts::get(repo).is_some()
+}
+
+/// The domains this canister serves the site at: its own, unless it has
+/// a host (`hosted`), which serves them.
+pub fn domains_here(repo: &str, cfg: &SiteConfig) -> Vec<String> {
+    if hosted(repo) {
+        Vec::new()
+    } else {
+        cfg.domains.clone()
+    }
 }
 
 /// The repo whose site holds this domain (a name as `check_domain` takes
@@ -256,7 +276,9 @@ pub fn host_of(host: Option<&str>) -> HostOf {
     if check_domain(&name).is_err() {
         return HostOf::Canister;
     }
-    repo_for_domain(&name).map_or(HostOf::Unheld, HostOf::Site)
+    // A domain of a site with a host of its own is served there: here it
+    // is as no site's.
+    repo_for_domain(&name).filter(|r| !hosted(r)).map_or(HostOf::Unheld, HostOf::Site)
 }
 
 /// The repo whose site a request is for, by its Host: one of the site's
@@ -270,9 +292,11 @@ pub fn repo_for_host(host: Option<&str>) -> Option<String> {
 
 /// `/.well-known/ic-domains`: every domain any site here is served at, one
 /// per line, sorted. The IC's boundary nodes read it when a domain is
-/// registered for this canister, and refuse one it does not list.
+/// registered for this canister, and refuse one it does not list. The
+/// domains of a site with a host of its own are in the host's file
+/// instead (`hosted`).
 pub fn domains_file() -> String {
-    let mut all: Vec<String> = all_configs().into_iter().flat_map(|(_, c)| c.domains).collect();
+    let mut all: Vec<String> = all_configs().into_iter().flat_map(|(r, c)| domains_here(&r, &c)).collect();
     all.sort();
     all.dedup();
     all.into_iter().map(|d| d + "\n").collect()

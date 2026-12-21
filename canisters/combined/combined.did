@@ -440,6 +440,7 @@ type SiteHost = record {
   sent_blobs : nat64;
   sent_bytes : nat64;
   instructions : nat64;
+  domains : opt vec text;
 };
 
 // The move to the git canister (docs/CANISTER_SPLIT.md, step 13): every

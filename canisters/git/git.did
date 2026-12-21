@@ -96,6 +96,7 @@ type SiteHost = record {
   sent_blobs : nat64;
   sent_bytes : nat64;
   instructions : nat64;
+  domains : opt vec text;
 };
 type SetSiteHost = record { repo : text; on : bool; cycles : nat64 };
 type SiteHostChange = record { canister : opt principal; spent : nat64; returned : nat64 };

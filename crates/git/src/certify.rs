@@ -616,7 +616,7 @@ pub fn rebuild(limit: u64) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         for (repo, cfg) in site::all_configs() {
-            s.pending.insert((cfg.domains.is_empty(), repo));
+            s.pending.insert((site::domains_here(&repo, &cfg).is_empty(), repo));
         }
     });
     if step(limit) {
@@ -750,6 +750,9 @@ pub fn site_changed(repo: &str) {
 /// makes its pages there if they fit now. In the steps, and not in this
 /// message, which is the taker's.
 pub fn domains_taken(repo: &str, holder: &str, lost: &[String]) {
+    // Either site's host, if it has one, is sent its list (site_hosts.rs).
+    crate::site_hosts::changed(repo);
+    crate::site_hosts::changed(holder);
     let again = STATE.with(|s| {
         let s = &mut *s.borrow_mut();
         drop_hosts(s, holder, lost);
@@ -895,7 +898,7 @@ fn site_entries(repo: &str) -> bool {
                 if s.work.is_none() {
                     s.work = Some(work);
                 } else {
-                    let undomained = site::get_config(repo).is_none_or(|c| c.domains.is_empty());
+                    let undomained = site::get_config(repo).is_none_or(|c| site::domains_here(repo, &c).is_empty());
                     s.pending.insert((undomained, work.repo));
                 }
             }
@@ -978,7 +981,7 @@ fn begin(s: &mut State, repo: &str) -> (bool, Option<Work>) {
         return (false, None);
     };
     let bundle = site::bundle(repo, s.cap).ok();
-    let mut hosts = cfg.domains;
+    let mut hosts = site::domains_here(repo, &cfg);
     let at_domains = bundle.as_ref().is_some_and(|b| fits(s, b.pages.len(), hosts.len()));
     if !hosts.is_empty() {
         if at_domains {
@@ -1134,7 +1137,7 @@ fn advance(s: &mut State, work: &mut Work, meter: &Meter) -> bool {
 /// says so (`refuse`), as `begin` does for a site of that many pages.
 fn over(s: &mut State, work: &mut Work) {
     clear(s, &work.repo);
-    let hosts = site::get_config(&work.repo).map(|c| c.domains).unwrap_or_default();
+    let hosts = site::get_config(&work.repo).map(|c| site::domains_here(&work.repo, &c)).unwrap_or_default();
     if !hosts.is_empty() {
         refuse(s, &work.repo, &hosts);
     }
@@ -1703,6 +1706,53 @@ mod tests {
         let shadow = canister_host_answer("/site/box/docs/a.txt").unwrap();
         assert_eq!(csp(&shadow), [site::SITE_SANDBOX]);
         site::set_domains("box", vec![], vec![]).unwrap();
+    }
+
+    /// A site with a host of its own (site_hosts.rs) is served at its
+    /// domains there. Here it has no entries at them, the domains file
+    /// does not list them, a request at one is as at a domain no site
+    /// holds, and a list may add a domain past what is certified here. The
+    /// site still holds them: another site takes one only with its proof.
+    /// Its host gone, they are served and certified here again.
+    #[test]
+    fn a_hosted_sites_domains_are_its_hosts() {
+        store::create_repo("hosted").unwrap();
+        crate::mirror::ungated_for_tests("hosted");
+        site("hosted", b"<h1>h</h1>");
+        rebuild();
+        site::set_config("hosted", String::new()).unwrap();
+        site::set_domains("hosted", vec!["hosted.example".into()], vec!["hosted.example".into()]).unwrap();
+        assert!(served_at_domain_as_certified("hosted", "hosted.example", "GET", ""));
+        assert!(site::domains_file().contains("hosted.example\n"));
+
+        crate::site_hosts::record_for_tests("hosted", candid::Principal::anonymous());
+        crate::site_hosts::hosting_changed("hosted");
+        assert!(STATE.with(|s| !s.borrow().domains.contains_key("hosted")), "no entries at its domains here");
+        assert!(!site::domains_file().contains("hosted.example"));
+        assert_eq!(certify(&site::domains_response(), None), Some(entry("/.well-known/ic-domains", HERE, "GET").1), "the file as it is now");
+        assert_eq!(site::host_of(Some("hosted.example")), site::HostOf::Unheld);
+        assert_eq!(site::get_config("hosted").unwrap().domains, ["hosted.example"], "still the site's");
+        assert!(served_as_certified("/site/hosted/"), "its pages at the canister host stay");
+
+        // Past what this canister certifies at domains: the host does.
+        set_domain_cap_for_tests(1);
+        site::set_domains("hosted", vec!["hosted.example".into(), "www.hosted.example".into()], vec!["www.hosted.example".into()]).unwrap();
+        assert!(STATE.with(|s| !s.borrow().domains.contains_key("hosted")));
+        set_domain_cap_for_tests(DOMAIN_ENTRY_CAP);
+
+        // Held still: another site takes one only with its proof.
+        store::create_repo("taker").unwrap();
+        site::set_config("taker", String::new()).unwrap();
+        assert!(site::set_domains("taker", vec!["hosted.example".into()], vec![]).unwrap_err().contains("held by hosted"));
+
+        crate::site_hosts::forget_for_tests("hosted");
+        crate::site_hosts::hosting_changed("hosted");
+        assert!(site::domains_file().contains("hosted.example\nwww.hosted.example\n"));
+        assert_eq!(site::host_of(Some("hosted.example")), site::HostOf::Site("hosted".into()));
+        for domain in ["hosted.example", "www.hosted.example"] {
+            assert!(served_at_domain_as_certified("hosted", domain, "GET", ""), "{domain}");
+        }
+        site::set_domains("hosted", vec![], vec![]).unwrap();
     }
 
     #[test]

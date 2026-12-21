@@ -233,7 +233,9 @@ elif [ -n "$BASE_REF" ] && [ "$BASE_REF" != none ]; then
   else
     BASE_PKG=git_canister BASE_DID=$BASE_SRC/canisters/git/git.did
   fi
-  (cd "$BASE_SRC" && CARGO_TARGET_DIR="$ROOT/target/e2e-base" cargo build -q --target wasm32-unknown-unknown --release -p "$BASE_PKG")
+  # The base runs no site host of its own (releases from v0.3.27 refuse to
+  # build without the module unless told so).
+  (cd "$BASE_SRC" && IC_GIT_SITE_HOST_WASM=none CARGO_TARGET_DIR="$ROOT/target/e2e-base" cargo build -q --target wasm32-unknown-unknown --release -p "$BASE_PKG")
   BASE_WASM=$ROOT/target/e2e-base/wasm32-unknown-unknown/release/$BASE_PKG.wasm
   echo "base release $BASE_REF: $BASE_WASM"
 fi
@@ -1095,6 +1097,19 @@ expect "  ...a deep link is the 200.html" "$(fetched "$SHL/deep/link") $(same_as
 expect "  ...with no sandbox: the page keeps its origin" "[$(hdr content-security-policy)]" '^\[\]$'
 expect "  ...and says where it comes from" "$(curl -s "$SHL/.well-known/ic-git-site" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["repo"], d["commit"], d["git_canister"])')" "^e2e-large $LARGE_TIP $G\$"
 expect "  ...and so does the raw host" "$(fetched "http://$SH.raw.localhost:$PORT/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
+# Its domains are the host's: it lists them for the boundary nodes and
+# serves the site at them, and the git canister neither lists nor serves
+# them. The local gateway routes by canister id alone, so http_request is
+# asked with the Host itself.
+cp "$DNS_RECORDS" "$WORK/dns-before-host"
+dns '{"a": {"_ic-git.large.example": ["e2e-large"]}, "b": {"_ic-git.large.example": ["e2e-large"]}}'
+expect "a domain of a site with a host" "$(ic "$TEN" set_site_domains '("e2e-large", vec { "large.example" })')" 'Ok'
+host_lists() { for _ in $(seq 60); do [ "$(curl -s "$SHL/.well-known/ic-domains")" = "$1" ] && return 0; sleep 1; done; return 1; }
+expect "  ...is listed by the host, certified" "$(host_lists large.example && echo listed)" '^listed$'
+refuse "  ...and not by the git canister" "$(curl -s "http://$HOST/.well-known/ic-domains")" 'large.example'
+sh_at_host() { flat "$(at_sh "$OP" http_request "(record { method = \"GET\"; url = \"$2\"; headers = vec { record { \"host\"; \"$1\" } }; body = blob \"\" })" --query | grep -v '^ *body = ')"; }
+expect "  ...which serves the site there, certified" "$(sh_at_host large.example /)" '"X-Ic-Git-Path"; "index.html".*"IC-Certificate".*status_code = 200'
+expect "  ...where the git canister serves nothing" "$(at_host large.example /)" 'status_code = 404'
 if command -v node >/dev/null; then
   # The verifier's core reads it as the extensions do (core/verifier.js,
   # readSiteHost): its controllers from a certified read_state, and its
@@ -1703,6 +1718,10 @@ BACK=$(( $(ten_balance) - BAL_OFF ))
 expect "  ...its cycles back in the owner's balance" "$([ "$BACK" -gt 0 ] && [ "$BACK" -le "$HCYC3" ] && echo back)" '^back$'
 expect "  ...and it is gone" "$(host_of) $(at_sh "$TEN" status --query | tr '\n' ' ')" '^\(null\) .*(not found|IC0301|does not exist|no Wasm module|deleted)'
 expect "the site is still served by the git canister" "$(fetched "$LG/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
+expect "  ...and its domain too, listed there again" "$(curl -s "http://$HOST/.well-known/ic-domains")" 'large.example'
+expect "  ...and served" "$(at_host large.example /)" '"X-Ic-Git-Path"; "index.html".*"IC-Certificate".*status_code = 200'
+expect "the domain is given up" "$(ic "$TEN" set_site_domains '("e2e-large", vec {})')" 'Ok'
+cp "$WORK/dns-before-host" "$DNS_RECORDS"
 echo "site host: held ${HCYC3} cycles when turned off; ${BACK} returned"
 
 if [ "$SPLIT" = 1 ]; then

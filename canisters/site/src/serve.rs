@@ -2,7 +2,8 @@
 //!
 //! One site, at the host's own origin: every URL of its bundle (the pages
 //! the git canister's walk found, so the URLs are the git canister's own),
-//! `/.well-known/ic-git-site`, and the site's one answer at every other
+//! `/.well-known/ic-git-site`, `/.well-known/ic-domains` (the site's
+//! domains, with or without a commit), and the site's one answer at every other
 //! path (its `200.html`, or the 404), at the root wildcard. Nothing is
 //! bound to a Host: every answer the tree holds is this site's, so a
 //! replica that shows one at another of the host's names (a custom
@@ -21,7 +22,7 @@ use crate::store::{self, Release};
 use candid::Principal;
 use ic_dev_kit_rs::http::HttpResponse;
 use ic_git_serve::headers::{self, SITE_HOST_HEADERS};
-use ic_git_serve::host::{Page, WELL_KNOWN};
+use ic_git_serve::host::{Page, DOMAINS, WELL_KNOWN};
 use ic_git_serve::{cert, chunk_asked, chunk_count, CHUNK, FALLBACK_PAGE, HEADERS_FILE, MAX_BODY};
 use ic_http_certification::{
     DefaultFullCelExpression, DefaultResponseOnlyCelExpression, HttpCertification, HttpCertificationPath,
@@ -143,6 +144,20 @@ fn no_commit() -> HttpResponse {
     res
 }
 
+/// `/.well-known/ic-domains`: the site's domains, a line each. The same
+/// answer whatever is served, so a domain is registered before its
+/// first commit is copied.
+fn domains_answer() -> HttpResponse {
+    domains_answer_of(&store::domains())
+}
+
+fn domains_answer_of(domains: &[String]) -> HttpResponse {
+    let body = ic_git_serve::host::domains_file(domains);
+    let mut res = ic_git_serve::response(200, "text/plain", body.into_bytes());
+    cert::set_expression(&mut res, cel_text());
+    res
+}
+
 fn stored_hash(page: &Page, chunk: usize) -> [u8; 32] {
     store::blob(&page.oid)
         .and_then(|b| b.hashes.get(chunk).and_then(|h| <[u8; 32]>::try_from(h.as_slice()).ok()))
@@ -180,9 +195,10 @@ fn insert_page(tree: &mut HttpCertificationTree, served: &Served, page: &Page) {
     }
 }
 
-/// The entries every tree has: the answer at every other path, and, with
-/// a commit, `/.well-known/ic-git-site`.
+/// The entries every tree has: the answer at every other path, the
+/// domains file, and, with a commit, `/.well-known/ic-git-site`.
 fn insert_fixed(tree: &mut HttpCertificationTree, served: Option<&Served>) {
+    insert_domains(tree);
     let wild = HttpCertificationPath::wildcard("");
     let (miss, hash) = match served {
         Some(s) => s.miss(false),
@@ -201,6 +217,31 @@ fn insert_fixed(tree: &mut HttpCertificationTree, served: Option<&Served>) {
             tree.insert(&entry(&HttpCertificationPath::exact(WELL_KNOWN), &c));
         }
     }
+}
+
+fn domains_cert(domains: &[String]) -> Option<HttpCertification> {
+    cert::certify_response(cel(), &domains_answer_of(domains), None)
+}
+
+fn insert_domains(tree: &mut HttpCertificationTree) {
+    if let Some(c) = domains_cert(&store::domains()) {
+        tree.insert(&entry(&HttpCertificationPath::exact(DOMAINS), &c));
+    }
+}
+
+/// The domains changed from `old` (`set_domains`, which has saved the
+/// new): the file's entry anew in the tree served. A build under way
+/// makes its own at its end, from the domains kept then (`finish`).
+pub fn domains_changed(old: &[String]) {
+    let path = HttpCertificationPath::exact(DOMAINS);
+    TREE.with(|t| {
+        let mut t = t.borrow_mut();
+        if let Some(c) = domains_cert(old) {
+            t.delete(&entry(&path, &c));
+        }
+        insert_domains(&mut t);
+    });
+    publish();
 }
 
 /// Which commit a build certifies: the one served (after an upgrade,
@@ -436,6 +477,11 @@ pub fn http_request(url: &str, method: &str, range: Option<&str>) -> HttpRespons
 /// The answer at `path`, the tree path of its entry, and its
 /// certification as made when it was certified.
 fn answer(served: Option<&Served>, path: &str, method: &str, chunk: usize) -> (HttpResponse, HttpCertificationPath<'static>, Option<HttpCertification>) {
+    if path == DOMAINS {
+        let res = domains_answer();
+        let c = cert::certify_response(cel(), &res, None);
+        return (res, HttpCertificationPath::exact(DOMAINS), c);
+    }
     let Some(s) = served else {
         let res = no_commit();
         let c = cert::certify_response(cel(), &res, Some(body_hash(&res)));
@@ -492,5 +538,24 @@ pub fn certified(path: &str, method: &str, range: Option<&str>) -> bool {
         let held = t.root_hash() != root;
         t.insert(&e);
         shown && held
+    })
+}
+
+/// Whether the tree holds an entry for `res` as the answer at `path`
+/// (an exact path; tests).
+#[cfg(test)]
+pub fn certified_answer(path: &str, res: &HttpResponse) -> bool {
+    let Some(c) = cert::certify_response(cel(), res, None) else { return false };
+    TREE.with(|t| {
+        let mut t = t.borrow_mut();
+        let root = t.root_hash();
+        let at = HttpCertificationPath::exact(path.to_string());
+        let e = entry(&at, &c);
+        t.delete(&e);
+        let held = t.root_hash() != root;
+        if held {
+            t.insert(&e);
+        }
+        held
     })
 }
