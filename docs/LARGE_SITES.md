@@ -428,6 +428,15 @@ What it costs: the name is fixed, and a site that already had a
 `200.html` for another purpose now answers its misses with it; the
 convention is Surge's for single-page apps. A `200.html` larger than one answer is not a fallback.
 
+Paths (2026-12-21). A file is found at its path percent-decoded, the
+path at which the verifying gateway checks its certificate
+(ic-http-certification `HttpRequest::get_path`; `ic_git_serve::request_path`),
+at a site host and at the git canister's `/site/` and domains. Next.js
+names a dynamic route's folder `[param]`, and a browser asks for the
+files in it as `%5Bparam%5D`. Before this, such a request missed: 404 at
+the raw host, 503 at the verifying gateway (found serving Liquity V2's
+frontend, 2026-12-21). A path whose escapes are not UTF-8 is no file.
+
 ## 5. Server routes
 
 ic-git serves files. A route whose answer is computed per request is the

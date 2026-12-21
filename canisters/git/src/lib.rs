@@ -319,13 +319,17 @@ enum Route {
 
 fn route(req: &HttpRequest) -> Route {
     let path = http::extract_path(&req.url);
+    // A site's pages, and the domains file, are found by the path the
+    // verifying gateway checks their certificates at: percent-decoded
+    // (site::request_path). Git and /api read the path as sent.
+    let site_path = site::request_path(&req.url);
     // On every host, a site's own domains included: whichever URL the
     // boundary nodes read it at, the list is the whole canister's.
     // A read is GET or HEAD: the certified answers (certify.rs) are the
     // same for both, and a HEAD answered otherwise would fail the
     // gateway's check against the entry at its URL.
     let read = req.method == "GET" || req.method == "HEAD";
-    if path == "/.well-known/ic-domains" {
+    if site_path == "/.well-known/ic-domains" {
         return if read { Route::Domains } else { Route::NotFound };
     }
     // A site at its own domain: the whole origin is the site, from its
@@ -338,7 +342,7 @@ fn route(req: &HttpRequest) -> Route {
             }
             return Route::Site {
                 repo,
-                path: site::domain_path(path).to_string(),
+                path: site::domain_path(&site_path).to_string(),
             };
         }
         site::HostOf::Unheld => return Route::NotFound,
@@ -358,11 +362,11 @@ fn route(req: &HttpRequest) -> Route {
     // included when it is empty: the answer for no such site is one
     // certified 404 (certify.rs), and the gateway holds that path family
     // to it.
-    if site::site_path(path).is_some() {
+    if site::site_path(&site_path).is_some() {
         if !read {
             return Route::NotFound;
         }
-        return Route::SiteUrl { path: path.to_string() };
+        return Route::SiteUrl { path: site_path.into_owned() };
     }
     let Some((repo, rest)) = path
         .strip_prefix('/')
@@ -1258,5 +1262,48 @@ mod tests {
             }
             assert_eq!(get(Some(host), "/.well-known/ic-domains"), (200, "held.example\n".to_string()));
         }
+    }
+
+    /// A browser asks for a file whose name needs escaping (Next.js names
+    /// its dynamic routes' folders `[param]`) percent-encoded, and the
+    /// gateway checks the answer at the decoded path: the site is read at
+    /// that path too, on the canister's host and at a domain.
+    #[test]
+    fn a_site_file_is_found_by_its_decoded_path() {
+        use ic_dev_kit_rs::http::HttpRequest;
+        use ic_git_git::store::{self, ObjectType};
+        use ic_git_git::{mirror, site};
+        store::create_repo("next").unwrap();
+        assert!(mirror::set_approved("next", 1, None));
+        let tree_of = |entries: &[(&str, &str, &ic_git_git::store::Oid)]| {
+            let mut body = Vec::new();
+            for (mode, name, oid) in entries {
+                body.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+                body.extend_from_slice(oid.as_slice());
+            }
+            store::put_object(ObjectType::Tree, &body)
+        };
+        let index = store::put_object(ObjectType::Blob, b"<h1>next</h1>");
+        let chunk = store::put_object(ObjectType::Blob, b"export const pool = 1;");
+        let spaced = store::put_object(ObjectType::Blob, b"spaced");
+        let pool = tree_of(&[("100644", "layout.js", &chunk)]);
+        let root = tree_of(&[("100644", "a b.txt", &spaced), ("40000", "[pool]", &pool), ("100644", "index.html", &index)]);
+        let commit = store::put_object(ObjectType::Commit, format!("tree {}\n\nnext\n", store::oid_hex(&root)).as_bytes());
+        store::set_ref("next", &store::head_target("next").unwrap(), commit).unwrap();
+        site::set_config("next", String::new()).unwrap();
+        site::set_domains("next", vec!["next.example".into()], vec!["next.example".into()]).unwrap();
+        let get = |host: Option<&str>, url: &str| {
+            let headers = host.map(|h| vec![("host".to_string(), h.to_string())]).unwrap_or_default();
+            let res = super::routed(&HttpRequest { method: "GET".into(), url: url.into(), headers, body: vec![] });
+            (res.status_code, String::from_utf8_lossy(&res.body).to_string())
+        };
+        for (host, prefix) in [(None, "/site/next"), (Some("next.example"), "")] {
+            for path in ["/%5Bpool%5D/layout.js", "/[pool]/layout.js", "/%5bpool%5d/layout.js?v=1"] {
+                assert_eq!(get(host, &format!("{prefix}{path}")), (200, "export const pool = 1;".to_string()), "{host:?} {path}");
+            }
+            assert_eq!(get(host, &format!("{prefix}/a%20b.txt")), (200, "spaced".to_string()), "{host:?}");
+            assert_eq!(get(host, &format!("{prefix}/%FF")).0, 404, "{host:?}: an escape that is not UTF-8 is no file");
+        }
+        assert_eq!(get(None, "/.well-known%2Fic-domains").1, "next.example\n", "the domains file by its decoded path too");
     }
 }

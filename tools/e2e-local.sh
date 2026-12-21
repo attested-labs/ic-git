@@ -1011,6 +1011,10 @@ head -c 6000000 /dev/urandom >"$GW/main.js"
 printf '<!doctype html><title>large</title><div id=root></div>\n' >"$GW/index.html"
 cp "$GW/index.html" "$GW/200.html"
 printf 'OTTO' >"$GW/font.otf"
+# A folder named as Next.js names a dynamic route's, whose files a browser
+# asks for percent-encoded (%5Bpool%5D).
+mkdir -p "$GW/[pool]"
+printf 'export const pool = 1;\n' >"$GW/[pool]/layout.js"
 git -C "$GW" add -A
 git -C "$GW" -c user.name=E2E -c user.email=e2e@local commit -qm large
 expect "a site with a 6 MB script, uploaded" "$(cd "$ROOT" && node tools/ic-upload.mjs "http://ic:$GT@$HOST/e2e-large.git" main --dir "$GW" 2>&1)" ' -> main'
@@ -1027,6 +1031,8 @@ expect "  ...as a script, named in the commit" "$(hdr content-type) $(hdr x-ic-g
 expect "  ...and HEAD" "$(curl -s -I -o /dev/null -w '%{http_code}' "$LG/main.js")" '^200$'
 expect "  ...of its length" "$(curl -s -I "$LG/main.js" | tr -d '\r' | grep -i '^content-length:' | cut -d' ' -f2)" '^6000000$'
 expect "the raw host gives it whole too" "$(fetched "http://$HOST/site/e2e-large/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
+expect "a file under [pool], asked for percent-encoded, at the verifying gateway" "$(fetched "$LG/%5Bpool%5D/layout.js") $(same_as "$GW/[pool]/layout.js")" '^200 [0-9]+ same$'
+expect "  ...and at the raw host" "$(fetched "http://$HOST/site/e2e-large/%5Bpool%5D/layout.js") $(same_as "$GW/[pool]/layout.js")" '^200 [0-9]+ same$'
 head -c 3800000 "$GW/main.js" | tail -c 1900000 >"$WORK/chunk1"
 expect "a range of it, as a player asks: the chunk, certified for that Range" "$(fetched -H 'Range: bytes=1900000-' "$LG/main.js") $(hdr content-range) $(same_as "$WORK/chunk1")" '^206 1900000 bytes 1900000-3799999/6000000 same$'
 expect "  ...the last, shorter" "$(fetched -H 'Range: bytes=5700000-' "$LG/main.js") $(hdr content-range)" '^206 300000 bytes 5700000-5999999/6000000$'
@@ -1084,8 +1090,8 @@ expect "  ...running the module the git canister carries" "$(flat "$INFO")" "Mod
 LARGE_TIP=$(git -C "$GW" rev-parse HEAD)
 host_serves "$LARGE_TIP" || true
 SH_INSTALLED=$(at_sh "$TEN" status --query | sed -E 's/([0-9])_/\1/g' | sed -n 's/^ *installed = \([0-9]*\) : nat64;$/\1/p')
-# Three blobs: 200.html is index.html, and git keeps it once.
-expect "  ...and copied the site" "$(host_field commit) $(host_field error) $(host_field sent_blobs)" "^$LARGE_TIP null 3\$"
+# Four blobs: 200.html is index.html, and git keeps it once.
+expect "  ...and copied the site" "$(host_field commit) $(host_field error) $(host_field sent_blobs)" "^$LARGE_TIP null 4\$"
 H1_INSTR=$(host_field instructions); H1_BYTES=$(host_field sent_bytes)
 GIT_CYC1=$(git_cycles)
 SHL="http://$SH.localhost:$PORT"
@@ -1094,6 +1100,7 @@ expect "  ...as a script" "$(hdr content-type)" '^text/javascript; charset=utf-8
 expect "  ...a range of it, certified for that Range" "$(fetched -H 'Range: bytes=1900000-' "$SHL/main.js") $(hdr content-range) $(same_as "$WORK/chunk1")" '^206 1900000 bytes 1900000-3799999/6000000 same$'
 expect "  ...the index at the root" "$(fetched "$SHL/") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
 expect "  ...a deep link is the 200.html" "$(fetched "$SHL/deep/link") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
+expect "  ...a file under [pool], asked for percent-encoded" "$(fetched "$SHL/%5Bpool%5D/layout.js") $(same_as "$GW/[pool]/layout.js")" '^200 [0-9]+ same$'
 expect "  ...with no sandbox: the page keeps its origin" "[$(hdr content-security-policy)]" '^\[\]$'
 expect "  ...and says where it comes from" "$(curl -s "$SHL/.well-known/ic-git-site" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["repo"], d["commit"], d["git_canister"])')" "^e2e-large $LARGE_TIP $G\$"
 expect "  ...and so does the raw host" "$(fetched "http://$SH.raw.localhost:$PORT/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'

@@ -463,7 +463,8 @@ pub fn run_timer_for_tests() -> bool {
 /// The answer to a request, with the certificate the gateway checks it
 /// by, when there is one to give (a query).
 pub fn http_request(url: &str, method: &str, range: Option<&str>) -> HttpResponse {
-    let path = ic_dev_kit_rs::http::extract_path(url);
+    let path = ic_git_serve::request_path(url);
+    let path = path.as_ref();
     let (mut res, at, c) = LIVE.with(|l| answer(l.borrow().as_ref(), path, method, chunk_asked(range)));
     if let (Some(cert_bytes), Some(c)) = (data_certificate(), c) {
         let e = entry(&at, &c);

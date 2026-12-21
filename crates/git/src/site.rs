@@ -205,6 +205,9 @@ pub(crate) fn all_configs() -> Vec<(String, SiteConfig)> {
         .collect()
 }
 
+/// A request's path as the verifying gateway reads it: percent-decoded.
+pub use ic_git_serve::request_path;
+
 /// Whether the site is served from a host of its own (site_hosts.rs):
 /// then its domains are the host's to serve, and this canister neither
 /// serves nor certifies anything at them, nor lists them in its domains

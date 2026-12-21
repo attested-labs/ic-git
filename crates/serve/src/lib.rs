@@ -55,6 +55,19 @@ pub const PATH_HEADER: &str = "X-Ic-Git-Path";
 
 /// How many chunks a body of `len` bytes is answered in: one for a body
 /// answered whole.
+/// A request's path as the IC's verifying gateway reads it, to find the
+/// certificate it checks the answer against: the URL's path, without its
+/// query, percent-decoded (ic-http-certification `HttpRequest::get_path`).
+/// A page is looked up by this path too, so `/a%5Bb%5D/c.js` is the file
+/// `a[b]/c.js`, certified at `/a[b]/c.js`; a browser asks for such a file
+/// encoded (Next.js names its dynamic routes' folders so). A path that
+/// does not decode (an escape of bytes that are not UTF-8) is kept as it
+/// came: no page has it, and the gateway refuses the request.
+pub fn request_path(url: &str) -> std::borrow::Cow<'_, str> {
+    let path = ic_dev_kit_rs::http::extract_path(url);
+    urlencoding::decode(path).unwrap_or(std::borrow::Cow::Borrowed(path))
+}
+
 pub fn chunk_count(len: usize) -> usize {
     if len > MAX_BODY {
         len.div_ceil(CHUNK)
@@ -162,6 +175,14 @@ pub fn provenance(mut res: HttpResponse, repo: &str, commit_hex: &str, path: Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_path_is_read_as_the_gateway_reads_it() {
+        assert_eq!(request_path("/a%5Bb%5D/c.js?x=%5B"), "/a[b]/c.js");
+        assert_eq!(request_path("/a%20b"), "/a b");
+        assert_eq!(request_path("/plain/path"), "/plain/path");
+        assert_eq!(request_path("/%FF"), "/%FF", "not UTF-8: kept as it came");
+    }
 
     #[test]
     fn chunks_cover_a_body_once() {
