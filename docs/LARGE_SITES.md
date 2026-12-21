@@ -5,7 +5,9 @@ serving (2026-12-11: range chunks and the fallback page, sections 2
 and 4), leg 3, site hosts (2026-12-11, section 1, "The site host"), and
 leg 4, the verifier (2026-12-11, "The verifier"); all four live on
 mainnet since v0.3.28 (2026-12-13, VERIFIED.md), the first site host
-ic-vote's (2026-12-14). The rest is design. The benchmark is
+ic-vote's (2026-12-14). Leg 5's domains on site hosts are built
+(2026-12-20, docs/TENANCY.md, "Site hosts"); names through
+ic-name-service and the rest are design. The benchmark is
 Curve's frontend (github.com/curvefi/curve-frontend, MIT, upstream
 commit d01f521e6b), built and tried locally only. Its bundle carries a
 clone detector that reports every copy served anywhere but
@@ -506,8 +508,11 @@ The work, each leg one pull request, each usable alone:
    the core, and `judge` for site hosts (core 1.2.0); both extensions
    learn site hosts and cover them as pinned domains (0.5.0, to be
    released). The loader needed nothing.
-5. **Domains and names on site hosts.** `set_site_domains` routed to the
-   site host; ic-name-service resolving to site hosts.
+5. **Domains and names on site hosts.** Domains built 2026-12-20: a
+   site with a host has its domains served, certified and listed at
+   `/.well-known/ic-domains` by the host, sent with each copy, and the
+   git canister serves nothing at them (docs/TENANCY.md, "Site hosts").
+   Still design: ic-name-service resolving to site hosts.
 6. **History at scale**, found by leg 1's measurements: a persisted
    record of the commits known whole, so a push walks only the commits
    it brings; and fetches of a large history over several requests,

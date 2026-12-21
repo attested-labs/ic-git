@@ -214,3 +214,64 @@ fn a_blob_is_at_most_the_git_canisters_largest_object() {
     assert!(past.unwrap_err().contains("past the 67108864"));
     assert_eq!(store::held().0, 1);
 }
+
+/// The domains the git canister names are listed at
+/// `/.well-known/ic-domains`, certified, with or without a commit, and a
+/// change takes the old list's entry out of the tree.
+#[test]
+fn its_domains_are_listed_and_certified() {
+    fresh();
+    let domains = |res: &HttpResponse| String::from_utf8(res.body.clone()).unwrap();
+    let file = get("/.well-known/ic-domains");
+    assert_eq!((file.status_code, domains(&file).as_str()), (200, ""));
+    assert!(serve::certified("/.well-known/ic-domains", "GET", None));
+
+    set_domains_now(vec!["www.app.example".into(), "app.example".into()]).unwrap();
+    let file = get("/.well-known/ic-domains");
+    assert_eq!(domains(&file), "app.example\nwww.app.example\n");
+    assert!(serve::certified("/.well-known/ic-domains", "GET", None), "before any commit");
+    assert_eq!(get("/").status_code, 404, "the site is not served before its commit");
+
+    release("a", vec![page("", "index.html", b"<h1>hi</h1>")]).unwrap();
+    assert_eq!(get("/").body, b"<h1>hi</h1>");
+    assert_eq!(domains(&get("/.well-known/ic-domains")), "app.example\nwww.app.example\n", "a commit keeps them");
+    assert!(serve::certified("/.well-known/ic-domains", "GET", None));
+
+    // A new list: the old one's entry is out of the tree, so the tree
+    // holds the file's one answer.
+    set_domains_now(vec!["app.example".into()]).unwrap();
+    assert_eq!(domains(&get("/.well-known/ic-domains")), "app.example\n");
+    assert!(serve::certified("/.well-known/ic-domains", "GET", None));
+    assert!(serve::certified("/", "GET", None), "and the site's pages stay certified");
+
+    // Kept through an upgrade.
+    serve::restart();
+    assert_eq!(domains(&get("/.well-known/ic-domains")), "app.example\n");
+    assert!(serve::certified("/.well-known/ic-domains", "GET", None));
+
+    // Only names, and at most the site's limit.
+    assert!(set_domains_now(vec!["App.example".into()]).unwrap_err().contains("not a domain"));
+    assert!(set_domains_now(vec!["a.example\nb.example".into()]).unwrap_err().contains("not a domain"));
+    assert!(set_domains_now(vec!["localhost".into()]).unwrap_err().contains("not a domain"));
+    let nine: Vec<String> = (0..9).map(|i| format!("d{i}.example")).collect();
+    assert!(set_domains_now(nine).unwrap_err().contains("at most 8"));
+    assert_eq!(domains(&get("/.well-known/ic-domains")), "app.example\n", "a refused list changes nothing");
+
+    // Cleared, the host still lists them: they are the site's, served
+    // again at its next commit.
+    clear_now();
+    assert_eq!(domains(&get("/.well-known/ic-domains")), "app.example\n");
+    assert!(serve::certified("/.well-known/ic-domains", "GET", None));
+}
+
+/// A tree that holds two answers at one path could be shown with either:
+/// after a change of the domains the old file must not be witnessed.
+#[test]
+fn the_old_domains_file_is_not_certified() {
+    fresh();
+    set_domains_now(vec!["old.example".into()]).unwrap();
+    let old = get("/.well-known/ic-domains");
+    set_domains_now(vec!["new.example".into()]).unwrap();
+    assert!(serve::certified_answer("/.well-known/ic-domains", &get("/.well-known/ic-domains")));
+    assert!(!serve::certified_answer("/.well-known/ic-domains", &old));
+}

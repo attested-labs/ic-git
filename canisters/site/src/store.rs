@@ -199,6 +199,20 @@ pub fn forget(oids: &[Vec<u8>]) {
     }
 }
 
+/// The domains the site is served at, as the git canister last named
+/// them (`set_domains`); kept beside the state, so a state saved before
+/// them decodes as ever.
+pub fn domains() -> Vec<String> {
+    META.with(|m| m.borrow().get(&"domains".to_string()))
+        .map(|b| candid::decode_one(&b).expect("the saved domains decode"))
+        .unwrap_or_default()
+}
+
+pub fn save_domains(d: &[String]) {
+    let bytes = candid::encode_one(d).expect("the domains encode");
+    META.with(|m| m.borrow_mut().insert("domains".to_string(), bytes));
+}
+
 /// How many blobs are held, and their bytes.
 pub fn held() -> (u64, u64) {
     BLOBS.with(|b| {

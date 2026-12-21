@@ -10,7 +10,9 @@
 //! (which no module hash covers) decides who may write. It serves one
 //! commit of one repo, the blobs of that commit's bundle, as the git
 //! canister's `/site/` serves them (`ic_git_serve`), and says which at
-//! `/.well-known/ic-git-site`.
+//! `/.well-known/ic-git-site`. Its domains, which the git canister names,
+//! are listed at `/.well-known/ic-domains`, where the IC's boundary nodes
+//! read them, and the site is served at them as at its own host.
 
 pub mod serve;
 pub mod store;
@@ -106,6 +108,28 @@ pub fn clear_now() {
     store::save(&s);
     store::keep_only(&BTreeSet::new());
     serve::serve_nothing();
+}
+
+/// The site's domains, the whole list each time: what the boundary nodes
+/// read at `/.well-known/ic-domains`. The git canister proved and checked
+/// them; here, only their number and form.
+#[ic_cdk::update]
+fn set_domains(domains: Vec<String>) -> Result<(), String> {
+    controller()?;
+    set_domains_now(domains)
+}
+
+pub fn set_domains_now(domains: Vec<String>) -> Result<(), String> {
+    if domains.len() > ic_git_serve::host::MAX_DOMAINS {
+        return Err(format!("a site has at most {} domains", ic_git_serve::host::MAX_DOMAINS));
+    }
+    if let Some(d) = domains.iter().find(|d| !ic_git_serve::host::domain_form(d)) {
+        return Err(format!("{d:?} is not a domain"));
+    }
+    let old = store::domains();
+    store::save_domains(&domains);
+    serve::domains_changed(&old);
+    Ok(())
 }
 
 /// Send this canister's cycles, but what the call keeps back, to `to`: the

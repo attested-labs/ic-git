@@ -52,5 +52,8 @@ service : () -> {
   // controllers only: serve no commit and hold no blob, as the site does
   // when it serves none (its approval withdrawn, its branch deleted)
   clear : () -> (ResultUnit);
+  // controllers only: the site's domains, the whole list, which it lists
+  // at /.well-known/ic-domains for the boundary nodes
+  set_domains : (vec text) -> (ResultUnit);
   drain : (principal) -> (ResultCycles);
 }

@@ -15,6 +15,9 @@
 //!   chunks under 2 MiB, the pages staged, and the commit named with the
 //!   hash of its pages (ic_git_serve::host). The host serves the commit
 //!   once it has certified it whole.
+//! - **Domains** (`send_domains`, in each copy): the site's domains, which
+//!   the host serves and lists at `/.well-known/ic-domains`, and this
+//!   canister then does not (site.rs `hosted`). On and off move them.
 //! - **Off** (`turn_off`): the host's cycles sent back to the authority
 //!   (to the owner's balance), then the host stopped and deleted.
 //!
@@ -74,6 +77,10 @@ pub struct SiteHost {
     pub sent_blobs: u64,
     pub sent_bytes: u64,
     pub instructions: u64,
+    /// The domains last sent to the host and taken (`send_domains`);
+    /// `None` until a list has been, as on a record made before them.
+    #[serde(default)]
+    pub domains: Option<Vec<String>>,
 }
 
 const PREFIX: &str = "sitehost:";
@@ -110,6 +117,7 @@ pub trait Host {
     fn stage<'a>(&'a self, s: Stage) -> Fut<'a, Result<u32, String>>;
     fn commit<'a>(&'a self, c: Commit) -> Fut<'a, Result<bool, String>>;
     fn clear<'a>(&'a self) -> Fut<'a, Result<(), String>>;
+    fn set_domains<'a>(&'a self, domains: Vec<String>) -> Fut<'a, Result<(), String>>;
 }
 
 /// A site host over messages.
@@ -130,6 +138,9 @@ impl Host for Remote {
     }
     fn clear<'a>(&'a self) -> Fut<'a, Result<(), String>> {
         Box::pin(ic_dev_kit_rs::intercanister::call(self.0, "clear", ()))
+    }
+    fn set_domains<'a>(&'a self, domains: Vec<String>) -> Fut<'a, Result<(), String>> {
+        Box::pin(ic_dev_kit_rs::intercanister::call(self.0, "set_domains", (domains,)))
     }
 }
 
@@ -366,7 +377,7 @@ pub async fn turn_on(repo: &str, cycles: u64) -> Result<Principal, String> {
         }
     };
     let id = created.canister_id;
-    let mut h = SiteHost { canister: id, module: String::new(), commit: None, manifest: None, error: None, sent_blobs: 0, sent_bytes: 0, instructions: 0 };
+    let mut h = SiteHost { canister: id, module: String::new(), commit: None, manifest: None, error: None, sent_blobs: 0, sent_bytes: 0, instructions: 0, domains: None };
     save(repo, &h);
     match install(id, Mode::Install).await {
         Ok(()) => h.module = module_hash().unwrap_or_default(),
@@ -374,7 +385,7 @@ pub async fn turn_on(repo: &str, cycles: u64) -> Result<Principal, String> {
     }
     save(repo, &h);
     drop(_turn);
-    changed(repo);
+    hosting_changed(repo);
     Ok(id)
 }
 
@@ -417,6 +428,7 @@ pub async fn turn_off(repo: &str, to: Principal) -> Result<u64, String> {
         .await
         .map_err(|e| format!("delete_canister: {e}"))?;
     forget(repo);
+    hosting_changed(repo);
     Ok(u64::try_from(returned).unwrap_or(u64::MAX))
 }
 
@@ -451,6 +463,38 @@ fn cleared() -> String {
 /// not go on serving a commit the site no longer does.
 pub async fn sync<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
     let _turn = Turn::take(repo).map_err(Failed::Call)?;
+    send_domains(repo, host).await?;
+    copy(repo, host).await
+}
+
+/// The site's domains, to its host, if they are not the ones it took
+/// last: the host serves the site at them and lists them at
+/// `/.well-known/ic-domains`, which the boundary nodes read. Sent before
+/// the copy, so a commit the host refuses does not keep the list from it.
+async fn send_domains<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
+    let Some(h) = get(repo) else { return Ok(()) };
+    let want = crate::site::get_config(repo).map(|c| c.domains).unwrap_or_default();
+    if h.domains.as_ref() == Some(&want) {
+        return Ok(());
+    }
+    let taken = host.set_domains(want.clone()).await.map_err(Failed::Call)?;
+    let mut now = get(repo).ok_or_else(|| Failed::Call("the host is gone".into()))?;
+    match taken {
+        Ok(()) => {
+            now.domains = Some(want);
+            save(repo, &now);
+            Ok(())
+        }
+        Err(e) => {
+            now.error = Some(e.clone());
+            save(repo, &now);
+            Err(Failed::Refused(e))
+        }
+    }
+}
+
+/// The copy itself, its turn taken (`sync`).
+async fn copy<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
     let refused = |e: String| {
         if let Some(mut h) = get(repo) {
             h.error = Some(e.clone());
@@ -560,10 +604,25 @@ fn instructions() -> u64 {
     }
 }
 
+/// The site's host came or went: its domains are the host's to serve
+/// from now, or this canister's again (site.rs `hosted`). This canister's
+/// domains file and its entries at them are made anew, and a host is
+/// sent the list with the copy (`site_changed`).
+pub(crate) fn hosting_changed(repo: &str) {
+    crate::certify::domains_changed();
+    crate::certify::site_changed(repo);
+}
+
+/// Take a host off record, for tests.
+#[cfg(test)]
+pub(crate) fn forget_for_tests(repo: &str) {
+    forget(repo);
+}
+
 /// Put a host on record, for tests of the copy.
 #[cfg(test)]
 pub(crate) fn record_for_tests(repo: &str, canister: Principal) {
-    save(repo, &SiteHost { canister, module: String::new(), commit: None, manifest: None, error: None, sent_blobs: 0, sent_bytes: 0, instructions: 0 });
+    save(repo, &SiteHost { canister, module: String::new(), commit: None, manifest: None, error: None, sent_blobs: 0, sent_bytes: 0, instructions: 0, domains: None });
 }
 
 #[cfg(test)]
@@ -603,6 +662,10 @@ mod tests {
                 site_canister::clear_now();
                 Ok(Ok(()))
             })
+        }
+        fn set_domains<'a>(&'a self, domains: Vec<String>) -> Fut<'a, Result<(), String>> {
+            self.asked.borrow_mut().push("set_domains");
+            Box::pin(async move { Ok(site_canister::set_domains_now(domains)) })
         }
     }
 
@@ -744,5 +807,34 @@ mod tests {
         // A repo with no host is not copied anywhere.
         crate::site::set_config("bad", String::new()).unwrap();
         assert_eq!(block_on(sync("nohost", &Local::default())), Ok(()));
+    }
+
+    /// The site's domains go to its host with the copy, once: again only
+    /// when the list changes, and before the commit, so a commit the host
+    /// refuses does not keep them from it.
+    #[test]
+    fn its_domains_go_to_the_host() {
+        store::create_repo("dom").unwrap();
+        crate::mirror::ungated_for_tests("dom");
+        crate::site::set_config("dom", "dist".into()).unwrap();
+        site("dom", b"app");
+        record_for_tests("dom", Principal::anonymous());
+        crate::site::set_domains("dom", vec!["app.example".into()], vec!["app.example".into()]).unwrap();
+        let host = Local::default();
+        block_on(sync("dom", &host)).unwrap();
+        assert_eq!(host.asked.borrow().first(), Some(&"set_domains"));
+        assert_eq!(get_host("dom").domains, Some(vec!["app.example".to_string()]));
+        let file = site_canister::serve::http_request("/.well-known/ic-domains", "GET", None);
+        assert_eq!(file.body, b"app.example\n");
+
+        host.asked.borrow_mut().clear();
+        block_on(sync("dom", &host)).unwrap();
+        assert!(host.asked.borrow().is_empty(), "{:?}", host.asked.borrow());
+
+        crate::site::set_domains("dom", vec!["app.example".into(), "www.app.example".into()], vec!["www.app.example".into()]).unwrap();
+        block_on(sync("dom", &host)).unwrap();
+        assert_eq!(*host.asked.borrow(), ["set_domains"], "the list, and no copy");
+        let file = site_canister::serve::http_request("/.well-known/ic-domains", "GET", None);
+        assert_eq!(file.body, b"app.example\nwww.app.example\n");
     }
 }

@@ -1292,9 +1292,26 @@ operator's call and an exempt repo pay nothing. A host's own costs are
 its storage (about 4 trillion cycles a GiB a year on a 13-node subnet)
 and the certification at each commit; queries are free.
 
-Not yet: domains on a site host (`set_site_domains` still names the git
-canister's host), and the verifier's judgement of a site host
-(docs/LARGE_SITES.md, legs 4 and 5). A copy of the git canister (docs/
+**Domains.** A site with a host is served at its domains (section
+"Custom domains") by the host, not by the git canister. The list is the
+same one, named, proven and held as ever with `set_site_domains`; with
+each copy the git canister sends it to the host (`set_domains`, which
+only its controllers may call), and the host lists it at
+`/.well-known/ic-domains`, certified, and answers every Host with the
+site, as it answers its own. The git canister then leaves the site's
+domains out of its own domains file, certifies nothing of the site at
+them, and answers a request at one as at a domain no site holds (a
+404). So the caps on a site at a domain there (`SITE_FILE_CAP`,
+`DOMAIN_ENTRY_CAP`) do not apply: a site of any size the host serves is
+served at its domains too. Turning the host on moves the domains to it
+at once, and turning it off moves them back, where they are certified
+again if they fit; either way the domain's `_canister-id` record names
+the canister that serves it, and is changed with the move (section
+"Custom domains", "A domain at a site host"). A domain is still the
+site's, held in the git canister's site config: another site takes it
+only with its proof.
+
+The verifier's judgement of a site host is docs/LARGE_SITES.md, leg 4. A copy of the git canister (docs/
 CANISTER_SPLIT.md, step 13) carries no site hosts, which stay the old
 canister's: turn them off before a move, and on again after.
 
@@ -1493,10 +1510,26 @@ To take a domain down: `set_site_domains` without it, remove the
 `curl -sL -X DELETE https://icp.net/custom-domains/v1/<domain>`, after
 which the status request answers 404.
 
-The canister to name is the one serving the sites: the git canister,
+The canister to name is the one serving the site: the git canister,
 `34koz-jyaaa-aaaab-ahejq-cai`, since the cut (docs/CANISTER_SPLIT.md,
 step 16); a domain registered to umobs before it has to be registered
-again.
+again. For a site with a site host, it is the host (`get_site_host`
+names it): see below.
+
+**A domain at a site host.** The steps above, with the host's id in the
+`_canister-id` record. The host lists the domain once the git canister
+has sent it the list, a few seconds after `set_site_domains` or after the
+host is turned on (`get_site_host` shows `domains` once it has been
+taken; `curl -s https://<host-id>.icp0.io/.well-known/ic-domains` shows
+the file). A domain registered to the git canister before the host was
+turned on moves with two steps after it: the `_canister-id` record
+changed to the host's id, then
+`curl -sL -X PATCH https://icp.net/custom-domains/v1/<domain>`, which
+asks the boundary nodes to read the record again (the IC's custom-domain
+guide, 2026-12-20). Between the host's turning on and the PATCH taking
+effect the domain answers the git canister's 404. Turning the host off is
+the same in reverse: the record back to the git canister's id, then
+PATCH.
 There is no domain for the canister itself, only for sites: a domain a
 tenant names is that tenant's until an operator clears it, so an
 operator who wants one holds it on a repo of their own. The console's
