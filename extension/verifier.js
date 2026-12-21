@@ -30,7 +30,7 @@
 // fails until VERSION and core/RELEASES say so (`--release`).
 const Verifier = (() => {
   'use strict';
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
   const te = new TextEncoder(), td = new TextDecoder();
   // The IC's DER wrapping of a 96-byte BLS12-381 G2 public key: a fixed
   // 37-byte prefix, the algorithm identifier, then the key.
@@ -247,7 +247,7 @@ function readPage(page) {
   const text = page.replace(/\r\n?/g, "\n");
   // ASCII-only lowercasing, mirroring the canister's to_ascii_lowercase.
   const hay = text.replace(/[A-Z]/g, (c) => c.toLowerCase());
-  const scripts = [], styles = [];
+  const scripts = [], styles = [], maps = [];
   const lost = (where) => ({ why: `cannot follow the page after ${where}: how the browser parses from there is ambiguous` });
 
   // Tokenize one tag's attributes the way the browser does: a new attribute
@@ -463,6 +463,10 @@ function readPage(page) {
         // shadow root; and which end tag closes one is not followed.
         if (templates) return { why: "<script> inside <template> cannot be pinned: whether it runs is ambiguous" };
         scripts.push(...(get("src") !== undefined ? pins : [{ text: text.slice(i, end) }]));
+        // An inline import map's text, for derivePolicy to read the
+        // integrity it gives. It decides nothing here: a page is accepted
+        // or refused as the canister's read_page decides.
+        if (kind === "importmap" && get("src") === undefined) maps.push(text.slice(i, end));
       }
     }
     if (name === "style") {
@@ -482,7 +486,7 @@ function readPage(page) {
     }
     i = end;
   }
-  return { why: null, scripts, styles, open: foreign !== null || select };
+  return { why: null, scripts, styles, maps, open: foreign !== null || select };
 }
 
 function unverifiableSubresource(servedPath, body) {
@@ -1197,6 +1201,17 @@ function unverifiableSubresource(servedPath, body) {
   // one, and a URL source admits whatever is served there to markup that
   // drops the integrity attribute.
   //
+  // Two more pins, both measured (docs/EXTENSION.md, "Measurements", 20
+  // and 21). Each integrity an inline import map gives: the browser takes
+  // it for a module loaded by import() or a module's static import, so the
+  // hash admits that file and SRI refuses any other bytes at its URL; a
+  // file the map does not list stays refused. And the hash of the empty
+  // text, which admits an empty <style>: a CSS-in-JS library adds one and
+  // fills it through its sheet (insertRule, which the policy leaves alone
+  // anyway), and throws if the element is refused; text put in it later
+  // is still refused. A map that does not parse, or gives no integrity,
+  // pins nothing, as the browser then checks nothing it loads.
+  //
   // It must pin exactly what the browser runs: a missing pin blocks a script
   // of the verified page, and a pin for text the browser does not run admits
   // that text as a script in altered markup. What to pin comes from
@@ -1206,11 +1221,21 @@ function unverifiableSubresource(servedPath, body) {
   const b64 = bytes => { let s = ''; for (const x of bytes) s += String.fromCharCode(x); return btoa(s); };
   const sha256Source = async text => "'sha256-" + b64(new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(text)))) + "'";
 
+  const EMPTY_STYLE = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
+  const mapIntegrity = text => {
+    let map;
+    try { map = JSON.parse(text); } catch (_) { return []; }
+    const given = map && typeof map === 'object' && !Array.isArray(map) ? map.integrity : null;
+    if (!given || typeof given !== 'object' || Array.isArray(given)) return [];
+    return Object.values(given).flatMap(v => typeof v === 'string' ? integritySources(v) : []);
+  };
+
   async function derivePolicy(bytes, pageUrl) {
     const page = readPage(td.decode(bytes));
     if (page.why) throw new Error(page.why);
     const sources = async pins => [...new Set(await Promise.all(pins.map(p => typeof p === 'string' ? p : sha256Source(p.text))))].join(' ') || "'none'";
-    return 'script-src ' + await sources(page.scripts) + '; style-src ' + await sources(page.styles) + "; object-src 'none'; frame-src 'none'; base-uri 'none'";
+    const scripts = [...page.scripts, ...page.maps.flatMap(mapIntegrity)];
+    return 'script-src ' + await sources(scripts) + '; style-src ' + await sources([EMPTY_STYLE, ...page.styles]) + "; object-src 'none'; frame-src 'none'; base-uri 'none'";
   }
 
   // The site's page on a canister's raw gateway host.
