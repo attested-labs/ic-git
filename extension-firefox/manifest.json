@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ic-git verifier",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Checks ic-git sites against their on-chain record, lets a page load only if what arrived is the recorded page running only its verified scripts, and lets it call only approved canisters.",
   "browser_specific_settings": {
     "gecko": {
