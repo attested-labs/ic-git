@@ -843,12 +843,14 @@ site hosts ("Site hosts"). It asks for `scripting` in both, and in Chrome
 for `webRequest` and the `*.icp0.io` host, and needs Chrome 128. The
 live suites passed against that release, strict: Chrome 71/71, Firefox
 54/54. Submitted to both stores on 2026-12-15.
-0.6.0 carries the core as package 1.3.0, with the release that fixed
+0.6.0, published on 2026-12-20, carries the core as package 1.3.0, with the release that fixed
 the residuals SECURITY.md marked fix (v0.3.29, VERIFIED.md): a registry
 record read through the RPC endpoint, as it is when no wallet on the
 pinned chain is there, is read only once the endpoint says it is on
 that chain (`eth_chainId`), as a wallet's chain already was. Nothing
-else in the packages changed, and it asks for no new permission.
+else in the packages changed, and it asks for no new permission. The
+live suites passed against that release, strict: Chrome 79/79, Firefox
+61/61.
 
 | Date | Package | Version | Commit | sha256 of SHA256SUMS | Registry tx | Chrome store id |
 |---|---|---|---|---|---|---|
@@ -866,6 +868,8 @@ else in the packages changed, and it asks for no new permission.
 | 2026-12-09 | Firefox (`ic-git-extension-firefox`) | 0.4.0 | `8145691fd23c4adf63ecfae51dee3fb1025c0134` | `0fe053a3feb096b7f17798b3bab4977ab067438e020781416d880711b8ad9ed1` | [`0x027a0788...6772`](https://sepolia.etherscan.io/tx/0x027a07884dc0966cb901792cd594bfe5c0a9441fa3e7a88f4a3bb02217fd6772) (Sepolia 12304462) | n/a |
 | 2026-12-13 | Chrome (`ic-git-extension`) | 0.5.0 | `20f52b60ba92519d1237b6a6fc30334ff31f1267` | `a3213684e27a360a551189e5f891abccbf1d05bd9ba74fc35a02a9c33b560980` | [`0x28f37e9c...18c8`](https://sepolia.etherscan.io/tx/0x28f37e9cdc431e2f969ea4be42a5d765409fe6824f1346a815d8bf5c47a018c8) (Sepolia 12332574) | `fdcegfanhmpdnbcalfjdlboebhknkhco` |
 | 2026-12-13 | Firefox (`ic-git-extension-firefox`) | 0.5.0 | `20f52b60ba92519d1237b6a6fc30334ff31f1267` | `417e3e62ba7976970c96decb76154c913676341a2844e208347d2b6669551750` | [`0xb40f5d4a...08ef`](https://sepolia.etherscan.io/tx/0xb40f5d4a5aced76854130849d547746dd1fa26f104ad8353e4d28acac9ab08ef) (Sepolia 12332576) | n/a |
+| 2026-12-20 | Chrome (`ic-git-extension`) | 0.6.0 | `ec23b91ab9f9a672027fbcf1441d88e4bc1cae0b` | `710aaf4c688aee7b1c57c891364e5ac8c4876691ea91d0df47a3f2826acc53d4` | [`0x1d923530...26e2`](https://sepolia.etherscan.io/tx/0x1d9235305f419159730bd1d15423ef586f218ab20ad3ad76e38f7e9fd68326e2) (Sepolia 12380031) | `fdcegfanhmpdnbcalfjdlboebhknkhco` |
+| 2026-12-20 | Firefox (`ic-git-extension-firefox`) | 0.6.0 | `ec23b91ab9f9a672027fbcf1441d88e4bc1cae0b` | `aba87cc15782a5b78cfdc5b45436f857a98ee2843d008933d5107dfd9d98d492` | [`0x4cc2db30...a4c7`](https://sepolia.etherscan.io/tx/0x4cc2db30057b7e266fa6cf8a28b4db1fd435b08388e8b700e7c44f335f64a4c7) (Sepolia 12380033) | n/a |
 
 ## Next
 
