@@ -54,6 +54,10 @@
       {
         "date": "2026-12-13",
         "what": "proposal 2 installed v0.3.28 into umobs (20f52b6, 99b403b3...51cb; the authority's half of the site hosts, #269 and #270) and published ic-git#canister (tx 0xb06d089f...ee77, block 12329547)"
+      },
+      {
+        "date": "2026-12-20",
+        "what": "proposal 3 installed v0.3.29 into umobs (07ffc32, cc4f05d2...35c3; the authority's residual fixes, #283) and published ic-git#canister (tx 0x3e23df61...a29d, block 12379759)"
       }
     ],
     "policy": {
@@ -260,6 +264,10 @@
         {
           "date": "2026-12-13",
           "what": "proposal 2 installed v0.3.28 into the git canister (20f52b6, cfd036ec...2d87; site hosts, #264 to #270) and the authority published ic-git#git (tx 0x4a3bd559...6c01, block 12330968) and ic-git#site-host (tx 0xddbde148...bdd3, block 12330969)"
+        },
+        {
+          "date": "2026-12-20",
+          "what": "proposal 3 installed v0.3.29 into the git canister (07ffc32, b3380861...074d; the git residual fixes, #285) and the authority published ic-git#git (tx 0x17d1bcc8...1caf, block 12379739) and ic-git#site-host (tx 0xa4a6a9a9...8881, block 12379740)"
         }
       ],
       "policy": {
@@ -860,6 +868,44 @@
           "note": "git governor b53er's proposal 2 (797.1 G cycles read before), staged in two chunks (1,325,702 bytes), one approval executed it; the authority, already at v0.3.28, published ic-git#git (commit 20f52b6, this module hash) in Sepolia tx 0x4a3bd5591a3abdcd9c5fc895e4e25434dd90ecccf3bba4fa592f4d640abb6c01, block 12330968, status 1, and ic-git#site-host (commit 20f52b6, 4cf39614...f2ac, what site_host_module reports) in tx 0xddbde148d183ee859fdfd33a6ae9359c4e78c34b9aa5c34d670e888f82c7bdd3, block 12330969, status 1. After: a clone of ic-git from the raw host fsck-clean (3,730 objects), /api/ic-git/pulls answering, ic-git.com and vote.jesse.glass served, evm-test.jesse.glass serving evm-demo's only file, contract.hex (its root answers 404: evm-demo holds no index.html). What this module brings, the git side of everything merged since v0.3.26: a page's certified answer covers the Host it was asked at, for the canister's own host alone (#264); a history too large for one push, and a push of nothing (#266); files past one answer in certified range chunks, and a bundle's 200.html answering every miss (#267); the site host canister, on serving code shared with /site/ (crates/serve, #268), which this canister creates, fills and alone controls when a site's owner turns it on (#269), and carries as a module built from the same commit (#270); ic-dev-kit-rs 0.4.3 from crates.io (#262)"
         },
         "wasm_sha256": "fe508c5edfb2a8a6bdee6af276b6e85e5b09aaf220f6ec842427998111fa2d90"
+      },
+      {
+        "commit": "07ffc3254299f589f78e21d441815a73fc1a3053",
+        "tag": "v0.3.29",
+        "module_hash": "b3380861a458ace826a37e9646c8220ddebc8d63e6ce5f655397a4981f49074d",
+        "recipe": {
+          "dockerfile": "Dockerfile.build",
+          "platform": "linux/amd64",
+          "rustc": "1.94.1",
+          "dfx": "0.31.0",
+          "base_image": "rust:1.94.1-slim-bookworm",
+          "base_image_digest": "sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2",
+          "artifact": "git_canister.wasm.gz (gzip -9 -n of the raw module; the on-chain hash is of the compressed bytes)"
+        },
+        "builders": [
+          {
+            "who": "deployer (DrJesseGlass)",
+            "lineage": "pinned-container",
+            "host": "macOS arm64 (colima), linux/amd64 image under emulation",
+            "date": "2026-12-20",
+            "check": "built at 07ffc32, the merge of #286: authority cc4f05d2...35c3 (raw 23821715...c80d); git canister b3380861...074d (raw 2f6fb7cf...cdcc); site host 6e3bff16...bf38 (raw d3596dd5...f4d1), which the git canister's module embeds; combined 34cdc358...fd9a (raw c12ee4ba...ad39, the rollback artifact); the tree's governor 9416523c...d2b6 (raw 2e5addb4...2d36), which neither governor runs. The Dockerfile now fetches dfx 0.31.0 as its release archive, checked by sha256 (#284); the same recipe rebuilt v0.3.28 to both of its live modules before this release. e2e, split, with the upgrade from v0.3.28: 505/1 on the tree of #283 + #284 + #285 (the one a check that still expected the old wording of the ref-name refusal, fixed in #286), then 506/0 on 07ffc32"
+          },
+          {
+            "who": "GitHub Actions (independent runner)",
+            "lineage": "pinned-container",
+            "host": "ubuntu-24.04 x86_64 native, workflow reproducible-build.yml (tag push trigger)",
+            "run": "https://github.com/attested-labs/ic-git/actions/runs/50676542936",
+            "date": "2026-12-20",
+            "check": "identical hashes for every module, the base image at the same digest"
+          }
+        ],
+        "deployed": {
+          "date": "2026-12-20",
+          "on_chain_match": "match",
+          "checked_by": "dfx canister info after the install: Module hash 0xb3380861...074d",
+          "note": "git governor b53er's proposal 3 (755.5 G cycles read before), staged in two chunks (1,326,088 bytes), one approval executed it; the authority, still at v0.3.28, published ic-git#git (commit 07ffc32, this module hash) in Sepolia tx 0x17d1bcc895fcace2b7faed1e5000b838f111067fd84b604f850cfab66cc11caf, block 12379739, status 1, and ic-git#site-host (commit 07ffc32, 6e3bff16...bf38) in tx 0xa4a6a9a98decd5a1c11cfb24cdf26ec195e8be7a3bbf229263aba73c04ec8881, block 12379740. The git canister then upgraded ic-vote's site host jbylq-daaaa-aaaab-ahhla-cai to 6e3bff16...bf38. After: a clone of ic-git from the raw host fsck-clean (4,007 objects), /api/ic-git/pulls answering, ic-git.com and the site host served, tools/verify.mjs VERIFIED for ic-git and ic-vote (S, A, B, D, E). What this module brings, the git side of the SECURITY.md residuals marked fix: object ids hashed with SHA-1 collision detection (sha1-checked), a pushed object that shows an attack refused; ref names held to git's check-ref-format, a deletion to the refs/ prefix only; a tag followed by its first line, not inflated whole, in the walks behind has_commit (#285); no reply staged past wire::MAX_STAGED_BYTES (#283). And the dependency updates of #278, which also change the site host module"
+        },
+        "wasm_sha256": "2f6fb7cf5bf0ec1b5862ee9d1b00ffedaee58f58ab978dd74216bc13f3d4cdcc"
       }
     ],
     "site_host": {
@@ -903,6 +949,45 @@
             "block": 12330969,
             "published_by": "the authority, asked by the git canister after its governor's proposal 2"
           }
+        },
+        {
+          "commit": "07ffc3254299f589f78e21d441815a73fc1a3053",
+          "tag": "v0.3.29",
+          "module_hash": "6e3bff16a374b00d9904329c0e95d3b7527bd5aab7ac486013e3f91d45a6bf38",
+          "wasm_sha256": "d3596dd56aac46bbd16035c88c056a95b95bc4f020f6b50e89e7e745bc08f4d1",
+          "recipe": {
+            "dockerfile": "Dockerfile.build",
+            "platform": "linux/amd64",
+            "rustc": "1.94.1",
+            "dfx": "0.31.0",
+            "base_image": "rust:1.94.1-slim-bookworm",
+            "base_image_digest": "sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2",
+            "artifact": "site_host.wasm.gz (tools/build-site-host.sh: cargo for wasm32, then gzip -9 -n; the git canister installs the compressed bytes as they are)"
+          },
+          "builders": [
+            {
+              "who": "deployer (DrJesseGlass)",
+              "lineage": "pinned-container",
+              "host": "macOS arm64 (colima), linux/amd64 image under emulation",
+              "date": "2026-12-20",
+              "check": "built at 07ffc32, the merge of #286: authority cc4f05d2...35c3 (raw 23821715...c80d); git canister b3380861...074d (raw 2f6fb7cf...cdcc); site host 6e3bff16...bf38 (raw d3596dd5...f4d1), which the git canister's module embeds; combined 34cdc358...fd9a (raw c12ee4ba...ad39, the rollback artifact); the tree's governor 9416523c...d2b6 (raw 2e5addb4...2d36), which neither governor runs. The Dockerfile now fetches dfx 0.31.0 as its release archive, checked by sha256 (#284); the same recipe rebuilt v0.3.28 to both of its live modules before this release. e2e, split, with the upgrade from v0.3.28: 505/1 on the tree of #283 + #284 + #285 (the one a check that still expected the old wording of the ref-name refusal, fixed in #286), then 506/0 on 07ffc32"
+            },
+            {
+              "who": "GitHub Actions (independent runner)",
+              "lineage": "pinned-container",
+              "host": "ubuntu-24.04 x86_64 native, workflow reproducible-build.yml (tag push trigger)",
+              "run": "https://github.com/attested-labs/ic-git/actions/runs/50676542936",
+              "date": "2026-12-20",
+              "check": "identical hashes for every module, the base image at the same digest"
+            }
+          ],
+          "record": {
+            "date": "2026-12-20",
+            "tx": "0xa4a6a9a98decd5a1c11cfb24cdf26ec195e8be7a3bbf229263aba73c04ec8881",
+            "block": 12379740,
+            "published_by": "the authority, asked by the git canister after its governor's proposal 3"
+          },
+          "note": "no change to canisters/site or crates/serve: the module moved with the dependency updates of #278 (ic-certification 4.0.2, candid 0.10.42, ic-cdk 0.20.4)"
         }
       ],
       "hosts": [
@@ -910,7 +995,7 @@
           "id": "jbylq-daaaa-aaaab-ahhla-cai",
           "repo": "ic-vote",
           "created": "2026-12-14",
-          "note": "the first site host: turned on by ic-vote's owner (set_site_host, signed in OISY at ic-git.com), 1.5 T cycles charged to the owner's balance. Checked the same day: certified controllers [34koz-jyaaa-aaaab-ahejq-cai] alone, module hash 4cf39614...f2ac; /.well-known/ic-git-site certified, naming ic-vote at bed2ced and the git canister; the page byte for byte the site's; core 1.2.0's verify({ siteHost }) VERIFIED against ic-vote#site (H1, H2, R, B, D, E); on 2026-12-15 ic-vote's HOME moved here (ic-vote#site and ic-vote#app at 4e0fd44), extension 0.5.0 read it OK in Chrome for Testing 159 and Firefox 162, and vote.jesse.glass, the domain it replaces, was taken down"
+          "note": "the first site host: turned on by ic-vote's owner (set_site_host, signed in OISY at ic-git.com), 1.5 T cycles charged to the owner's balance. Checked the same day: certified controllers [34koz-jyaaa-aaaab-ahejq-cai] alone, module hash 4cf39614...f2ac; /.well-known/ic-git-site certified, naming ic-vote at bed2ced and the git canister; the page byte for byte the site's; core 1.2.0's verify({ siteHost }) VERIFIED against ic-vote#site (H1, H2, R, B, D, E); on 2026-12-15 ic-vote's HOME moved here (ic-vote#site and ic-vote#app at 4e0fd44), extension 0.5.0 read it OK in Chrome for Testing 159 and Firefox 162, and vote.jesse.glass, the domain it replaces, was taken down; on 2026-12-20 the git canister upgraded it to v0.3.29's module, 6e3bff16...bf38, which dfx canister info read the same day"
         }
       ]
     }
@@ -1908,6 +1993,44 @@
         "note": "governor kdnwp's proposal 2 (1,281.9 G cycles read before), the module 2,196,383 bytes and so staged in three chunks, one approval executed it; the new code published ic-git#canister (commit 20f52b6, this module hash) in Sepolia tx 0xb06d089fc31e7fb582cd5171c33deffde05af2a7a7f21405aae1698d414aee77, block 12329547, status 1. Installed before the git canister: the git canister's upgrade asks the authority once for ic-git#site-host, a method v0.3.26 does not have. What this module brings, the authority's half of the site hosts (docs/LARGE_SITES.md): set_site_host, charged to the repo's owner, and the timer's top-up of each host from its owner's balance (#269); publish_site_host_record, the ic-git#site-host record, sent once ic-git#git has gone out for the module the git canister runs (#270); ic-dev-kit-rs 0.4.3 from crates.io (#262). v0.3.27 (4b8cb2a) was tagged and built but never installed"
       },
       "wasm_sha256": "bbb29197ead9a17e523eee8b9d739ca3346d488297a87f2b896bbbb728d0a6cb"
+    },
+    {
+      "commit": "07ffc3254299f589f78e21d441815a73fc1a3053",
+      "tag": "v0.3.29",
+      "module_hash": "cc4f05d2a42e89b822d0d1f4405677be39d40f4ec84a3ba342fddf5a0e9135c3",
+      "recipe": {
+        "dockerfile": "Dockerfile.build",
+        "platform": "linux/amd64",
+        "rustc": "1.94.1",
+        "dfx": "0.31.0",
+        "base_image": "rust:1.94.1-slim-bookworm",
+        "base_image_digest": "sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2",
+        "artifact": "authority_canister.wasm.gz (gzip -9 -n of the raw module; the on-chain hash is of the compressed bytes)"
+      },
+      "builders": [
+        {
+          "who": "deployer (DrJesseGlass)",
+          "lineage": "pinned-container",
+          "host": "macOS arm64 (colima), linux/amd64 image under emulation",
+          "date": "2026-12-20",
+          "check": "built at 07ffc32, the merge of #286: authority cc4f05d2...35c3 (raw 23821715...c80d); git canister b3380861...074d (raw 2f6fb7cf...cdcc); site host 6e3bff16...bf38 (raw d3596dd5...f4d1), which the git canister's module embeds; combined 34cdc358...fd9a (raw c12ee4ba...ad39, the rollback artifact); the tree's governor 9416523c...d2b6 (raw 2e5addb4...2d36), which neither governor runs. The Dockerfile now fetches dfx 0.31.0 as its release archive, checked by sha256 (#284); the same recipe rebuilt v0.3.28 to both of its live modules before this release. e2e, split, with the upgrade from v0.3.28: 505/1 on the tree of #283 + #284 + #285 (the one a check that still expected the old wording of the ref-name refusal, fixed in #286), then 506/0 on 07ffc32"
+        },
+        {
+          "who": "GitHub Actions (independent runner)",
+          "lineage": "pinned-container",
+          "host": "ubuntu-24.04 x86_64 native, workflow reproducible-build.yml (tag push trigger)",
+          "run": "https://github.com/attested-labs/ic-git/actions/runs/50676542936",
+          "date": "2026-12-20",
+          "check": "identical hashes for every module, the base image at the same digest"
+        }
+      ],
+      "deployed": {
+        "date": "2026-12-20",
+        "on_chain_match": "match",
+        "checked_by": "dfx canister info after the install: Module hash 0xcc4f05d2...35c3",
+        "note": "governor kdnwp's proposal 3 (2,702.5 G cycles read before), the module 2,198,125 bytes and so staged in three chunks, one approval (cast by governor.sh vote, which now shows the certified proposal first) executed it; the new code published ic-git#canister (commit 07ffc32, this module hash) in Sepolia tx 0x3e23df61f5939dd0aa4be4f03ac52b0b12e18676594461c007388d82f397a29d, block 12379759, status 1. Installed after the git canister: neither half needs the other's new code. What this module brings, the authority's half of the SECURITY.md residuals marked fix (#283): an approval withdrawn while a deploy builds stops its install; a status, a queued job or a day's count only for a repo this side created; a staged reply from the git side held to wire::MAX_STAGED_BYTES before any piece is asked for; a branch name a feed entry quotes held to what a ref could be; a site record held to the site root this side set (a root set before this release is taken from the first site record after it); a fee cap that would overflow refused. And the dependency updates of #278 (ic-certification 4.0.2, candid 0.10.42, ic-cdk 0.20.4)"
+      },
+      "wasm_sha256": "238217153c337ed16bb7a0eae4f4b2ddb9b11fca48eb4f9ebf2fde2671f4c80d"
     }
   ]
 }
