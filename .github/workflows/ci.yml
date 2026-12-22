@@ -76,7 +76,8 @@ jobs:
   # (the BLS bundle is rebuilt from the pinned packages): the certified
   # reader's mainnet vectors and tamper suite, the loader's block
   # comparison, the extensions' rules and badge handlers, the console's
-  # routes and diffs, and tools/verify.mjs under a stand-in git.
+  # routes, diffs and checked git objects, and tools/verify.mjs under a
+  # stand-in git.
   clients:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -107,5 +108,6 @@ jobs:
           node tools/extension-site-hosts-test.mjs
           node tools/console-routes-test.mjs
           node tools/console-names-test.mjs
+          node tools/console-objects-test.mjs
           node tools/browser-diff-test.mjs
           node tools/verify-test.mjs

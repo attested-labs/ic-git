@@ -45,6 +45,7 @@
   .tabs a.on { font-weight:600; color:var(--fg); }
   .oid { font-family: ui-monospace, Menlo, monospace; font-size:.85em; }
   .err { color:#b3261e; }
+  .checked { color:#1a7f37; }
   select { font: inherit; padding:.15rem .3rem; }
   .commit .msg { white-space: pre-wrap; margin:.2rem 0 0; }
   .commit { padding:.5rem 0; border-bottom:1px solid var(--line); }
@@ -337,10 +338,10 @@ const IC = (() => {
 <script>
 // === diff ===
 // The lines that changed between two versions of a file, for the commit
-// view. The canister says which files differ and names the blobs
-// (/api/<repo>/diff, crates/git/src/diff.rs); the page fetches the two and
-// compares them here, so what is shown is worked out from the bytes the
-// page was served. Myers' algorithm (a shortest edit script, as git's
+// view. Which files differ, and the blobs on either side, are read from
+// the two trees (objects, below); the page reads the two blobs, checks
+// each against its id, and compares them here, so what is shown is worked
+// out from bytes the page has checked. Myers' algorithm (a shortest edit script, as git's
 // default is), then git's unified hunks around the changes. Where two
 // shortest scripts exist git may pick another, and it slides a hunk to
 // the nicer of two equal places, which this does not: the lines marked
@@ -450,6 +451,187 @@ const Diff = (() => {
   return { split, script, hunks, header };
 })();
 // === end diff ===
+</script>
+<script>
+// === objects ===
+// Git objects, read and checked in the page. A ballot names a commit by
+// its id, and a git object's id is the SHA-1 of its bytes: the commit's
+// id proves the commit's bytes, which name its tree, which names every
+// directory and file under it. So whatever hands the page an object --
+// here the git canister's get_object query, an answer no certificate
+// covers -- the page hashes what it was given and takes it only if the
+// hash is the id asked for. What a voter is shown before a ballot (the
+// commit, the files it changes, their lines) is built from objects read
+// this way and from nothing else; the /api JSON, which says the same
+// things unchecked, is not what an approval is read from.
+//
+// The comparison of two trees is the canister's (crates/git/src/diff.rs),
+// step for step: by object id, a directory nobody touched never opened,
+// the changes in path order, a rename where one blob left one path and
+// arrived at one, and the same bounds (api.rs DIFF_LIMITS; tree_walk.rs):
+// past them the list is cut short and marked, with no renames paired.
+//
+// It is as strong as the ids are: git's SHA-1, which is what the ballot
+// itself names. Checked by tools/console-objects-test.mjs.
+const Objects = (() => {
+  'use strict';
+  const LIMITS = { changes: 1000, dirs: 4000 };
+  const MAX_DEPTH = 128, MAX_PATH = 4096, TREE_BYTES = 8 << 20;
+  const isOid = o => typeof o === 'string' && /^[0-9a-f]{40}$/.test(o);
+  const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  // Bytes as a string of one character each: two such strings compare as
+  // their bytes do, which is the order git keeps a tree in.
+  const bin = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return s; };
+  const td = new TextDecoder();
+  // Such a string as the text it is in UTF-8; bytes that are none are
+  // the replacement character, as the canister's API gives them.
+  const text = s => td.decode(Uint8Array.from(s, c => c.charCodeAt(0)));
+  // An answer that is not the object asked for: `refused` marks it apart
+  // from a read that did not arrive.
+  const refuse = msg => Object.assign(new Error(msg), { refused: true });
+
+  // The object `oid`, if `bytes` are it: "<type> <length>\0" and the
+  // content, hashing to the id. { type, body }.
+  async function check(oid, bytes) {
+    if (!isOid(oid)) throw refuse('not an object id');
+    if (!(bytes instanceof Uint8Array)) throw new Error('the canister gave no object ' + oid);
+    const sum = hex(new Uint8Array(await crypto.subtle.digest('SHA-1', bytes)));
+    if (sum !== oid) throw refuse('what was given as ' + oid + ' hashes to ' + sum + ': it is not that object');
+    const nul = bytes.subarray(0, 32).indexOf(0);
+    const m = nul < 0 ? null : /^(commit|tree|blob|tag) (0|[1-9][0-9]*)$/.exec(bin(bytes.subarray(0, nul)));
+    if (!m || Number(m[2]) !== bytes.length - nul - 1) throw refuse(oid + ' is not a git object');
+    return { type: m[1], body: bytes.subarray(nul + 1) };
+  }
+
+  // A reader of checked objects over `get`, which answers an id with
+  // bytes (or null) and is believed in nothing: read(oid, type) gives the
+  // object's content, or throws. Commits and trees are kept, since one
+  // page asks for the same ones again; blobs are not.
+  function reader(get) {
+    const kept = new Map();
+    return async (oid, type) => {
+      let reading = kept.get(oid);
+      if (!reading) {
+        reading = (async () => check(oid, isOid(oid) ? await get(oid) : null))();
+        if (type !== 'blob') { kept.set(oid, reading); reading.catch(() => kept.delete(oid)); }
+      }
+      const o = await reading;
+      if (o.type !== type) throw refuse(oid + ' is a ' + o.type + ', not a ' + type);
+      return o;
+    };
+  }
+
+  // "Name <email> 1234567890 +0000", as the API's /commit gives it.
+  function ident(s) {
+    const m = /^([^<]*)<([^>]*)>(.*)$/.exec(s);
+    if (!m) return null;
+    const rest = m[3].trim().split(/\s+/);
+    return { name: m[1].trim(), email: m[2], time: /^[0-9]{1,12}$/.test(rest[0]) ? Number(rest[0]) : 0, tz: rest[1] || '' };
+  }
+
+  // A commit's content: its tree, its parents, who and the message. Read
+  // as git reads it: the tree first, then the parents, then the rest.
+  function commit(body) {
+    const s = bin(body);
+    const end = s.indexOf('\n\n');
+    const lines = (end < 0 ? s : s.slice(0, end)).split('\n');
+    const id = (line, key) => line !== undefined && line.startsWith(key + ' ') && isOid(line.slice(key.length + 1)) ? line.slice(key.length + 1) : null;
+    const tree = id(lines[0], 'tree');
+    if (!tree) throw refuse('a commit that names no tree');
+    const parents = [];
+    let at = 1;
+    for (; id(lines[at], 'parent'); at++) parents.push(id(lines[at], 'parent'));
+    const who = key => { const l = lines.slice(at).find(l => l.startsWith(key + ' ')); return l ? ident(text(l.slice(key.length + 1))) : null; };
+    return { tree, parents, author: who('author'), committer: who('committer'), message: end < 0 ? '' : text(s.slice(end + 2)) };
+  }
+
+  const isTree = mode => mode === '40000' || mode === '040000';
+  const kindOf = mode => isTree(mode) ? 'tree' : mode === '160000' ? 'commit' : mode === '120000' ? 'symlink' : 'blob';
+  // A tree's entries: "<mode> <name>\0" and twenty bytes of id, each. The
+  // names are bytes (bin, above).
+  function tree(body) {
+    const out = [];
+    for (let at = 0; at < body.length;) {
+      const sp = body.indexOf(32, at), nul = sp < 0 ? -1 : body.indexOf(0, sp + 1);
+      const mode = sp < 0 ? '' : bin(body.subarray(at, sp)), name = nul < 0 ? '' : bin(body.subarray(sp + 1, nul));
+      if (!/^[0-7]{5,6}$/.test(mode) || !name || name.includes('/') || nul + 21 > body.length) throw refuse('a tree that is not in a tree\'s format');
+      out.push({ mode, name, oid: hex(body.subarray(nul + 1, nul + 21)) });
+      at = nul + 21;
+    }
+    return out;
+  }
+
+  // A file is a file whatever its permission bits; a symlink and a
+  // submodule are their own kinds.
+  const fileKind = mode => mode.startsWith('100') ? '100' : mode;
+  // Pair a deletion with an addition of the same blob and kind, where
+  // the blob left one path and arrived at one (diff.rs, renames).
+  function renames(changes) {
+    const deleted = new Map(), added = new Map();
+    const note = (m, oid, i) => { if (!m.has(oid)) m.set(oid, []); m.get(oid).push(i); };
+    changes.forEach((c, i) => { if (c.status === 'deleted') note(deleted, c.old.oid, i); else if (c.status === 'added') note(added, c.new.oid, i); });
+    const gone = new Set();
+    for (const [oid, dels] of deleted) {
+      const adds = added.get(oid);
+      if (dels.length !== 1 || !adds || adds.length !== 1) continue;
+      const d = changes[dels[0]], a = changes[adds[0]];
+      if (fileKind(d.old.mode) !== fileKind(a.new.mode)) continue;
+      a.status = 'renamed'; a.old_path = d.path; a.old = d.old;
+      gone.add(dels[0]);
+    }
+    return changes.filter((_, i) => !gone.has(i));
+  }
+
+  // The changes from tree `oldTree` (null: no tree, as before a first
+  // commit) to tree `newTree`, read through `read`: { changes, truncated }.
+  async function diff(read, oldTree, newTree, limits = LIMITS) {
+    const changes = [];
+    let truncated = false, dirs = 0, bytes = 0;
+    // One side's entries by the name git orders them by, a directory's
+    // with its slash; null where the walk's bounds end it.
+    const open = async (oid, depth) => {
+      if (oid === null) return new Map();
+      if (depth > MAX_DEPTH) throw new Error('tree nests too deep to compare');
+      if (++dirs > limits.dirs) return null;
+      const o = await read(oid, 'tree');
+      bytes += o.body.length;
+      if (bytes > TREE_BYTES) return null;
+      return new Map(tree(o.body).map(e => [e.name + (isTree(e.mode) ? '/' : ''), e]));
+    };
+    const side = e => e ? { oid: e.oid, mode: e.mode, kind: kindOf(e.mode) } : null;
+    async function dir(prefix, o, n, depth) {
+      const olds = await open(o, depth), news = olds && await open(n, depth);
+      if (!olds || !news) { truncated = true; return; }
+      for (const key of [...new Set([...olds.keys(), ...news.keys()])].sort()) {
+        if (truncated) return;
+        const a = olds.get(key), b = news.get(key);
+        if (a && b && a.oid === b.oid && a.mode === b.mode) continue;
+        if (prefix.length + key.length > MAX_PATH) throw new Error('a path is too long to compare');
+        if (key.endsWith('/')) { await dir(prefix + key, a ? a.oid : null, b ? b.oid : null, depth + 1); continue; }
+        if (changes.length >= limits.changes) { truncated = true; return; }
+        changes.push({ path: prefix + key, status: a && b ? 'modified' : a ? 'deleted' : 'added', old_path: null, old: side(a), new: side(b) });
+      }
+    }
+    if (oldTree !== newTree) await dir('', oldTree, newTree, 0);
+    return {
+      changes: (truncated ? changes : renames(changes)).map(c => ({ ...c, path: text(c.path), old_path: c.old_path === null ? null : text(c.old_path) })),
+      truncated,
+    };
+  }
+
+  // What commit `oid` changes from commit `base`: from its first parent
+  // where `base` is undefined, from nothing where it has none. The answer
+  // has the shape of the API's /diff, and `parents`, the commit's.
+  async function change(read, oid, base, limits = LIMITS) {
+    const c = commit((await read(oid, 'commit')).body);
+    const from = base === undefined ? c.parents[0] || null : base;
+    const old = from === null ? null : commit((await read(from, 'commit')).body).tree;
+    const d = await diff(read, old, c.tree, limits);
+    return { commit: oid, base: from, parents: c.parents, files: d.changes, truncated: d.truncated };
+  }
+  return { isOid, check, reader, commit, tree, diff, change, LIMITS };
+})();
+// === end objects ===
 </script>
 <script>
 // === routes ===
@@ -576,6 +758,23 @@ const Routes = (() => {
     }
     return { data: ct.includes('json') ? await r.json() : await r.text(), commit };
   }
+  // Git objects, each checked against its id before it is used (objects,
+  // above). They come from the git canister's get_object query, by the
+  // IC's HTTP API like the console's other queries: no certificate covers
+  // the answer, and none is needed, since the page hashes it.
+  const read = Objects.reader(oid => IC.query(Routes.hostOf(HERE), 'get_object', ['text'], [oid]).then(r => r[0]));
+  // What the page has checked of the commit a ballot names, for the form
+  // that casts it (the console's approvals panel, which watches): pending
+  // until the changes under the commit are read, then verified, too large
+  // to verify here, or failed with the reason. A failure stays: an object
+  // refused after the list was verified is not undone by anything later.
+  const ballotCheck = oid => {
+    let now = { state: 'pending', oid }, tell = null;
+    return {
+      set(o) { if (now.state === 'failed') return; now = { ...o, oid }; if (tell) tell(now); },
+      watch(f) { tell = f; f(now); },
+    };
+  };
 
   // Where this page itself came from: the canister stamps every /site
   // response with the commit it served. Shown, not trusted -- the trusted
@@ -825,13 +1024,17 @@ const Routes = (() => {
       (open ? '<div id="pull-cmp"><p class="muted">reading what it would bring&hellip;</p></div>' : ''));
     if (!open) return Console.mount('pull', repo, { id: p.id, author: p.author, open: state === 'open' });
     // The approvals under it are the head's tip's, and the close button.
-    Console.mount('commit', repo, p.head_seen).then(() => Console.mount('pull', repo, { id: p.id, author: p.author, open: true }));
+    // The approve button waits for what is shown here to be checked
+    // against that tip.
+    const check = ballotCheck(p.head_seen);
+    Console.mount('commit', repo, p.head_seen, check.watch).then(() => Console.mount('pull', repo, { id: p.id, author: p.author, open: true }));
     const box = document.getElementById('pull-cmp');
     let d;
     try {
       ({ data: d } = await api(enc(repo) + '/compare/' + p.head_seen + '?base=' + p.base_tip));
     } catch (e) {
       if (box && box.isConnected) box.innerHTML = '<p class="muted">what it would bring could not be read: ' + esc(e.message || e) + '</p>';
+      check.set({ state: 'failed', why: 'what the request would bring could not be read' });
       return;
     }
     if (location.hash !== here || !box || !box.isConnected) return;
@@ -844,15 +1047,27 @@ const Routes = (() => {
       (commits.length ? '<h3>' + n(d.ahead, 'commit') + '</h3>' + commits.map(c => commitRow(repo, c)).join('') +
         (d.truncated ? '<p class="muted">The newest ' + commits.length + ' are listed.</p>' : '') : '') +
       (hex(d.merge_base) && d.ahead ? '<div id="diff"><p class="muted">reading what changed&hellip;</p></div>' : '');
+    // The changes are read for the tip the approvals are on, whatever
+    // head the answer names: against the merge base, which is the
+    // canister's unchecked reading of where the two part, and is named
+    // in full by the list and by the approvals panel.
     const diff = document.getElementById('diff');
-    if (diff && hex(d.merge_base)) await showDiff(repo, d.head, d.merge_base, diff);
+    if (diff && hex(d.merge_base)) await showDiff(repo, p.head_seen, d.merge_base, diff, check);
+    else check.set({ state: 'failed', why: 'no change is shown here to check' });
   }
 
   // A commit, and under it what it changed: against its first parent, or
   // against `base` when the address names one (#/<repo>/commit/<rev>/<base>),
-  // which is how any two revs are compared.
-  async function showCommit(repo, oid, base) {
-    const { data: c } = await api(enc(repo) + '/commit/' + encodeURIComponent(oid));
+  // which is how any two revs are compared. The API says which commit the
+  // rev is; the commit itself is then read as the object of that id and
+  // shown from it, and where that read fails the API's account is shown
+  // and said to be unchecked.
+  async function showCommit(repo, rev, base) {
+    const { data: said } = await api(enc(repo) + '/commit/' + encodeURIComponent(rev));
+    if (!Objects.isOid(said.oid)) throw new Error('the canister named no commit for ' + rev);
+    let c = said, unchecked = null;
+    try { c = { oid: said.oid, ...Objects.commit((await read(said.oid, 'commit')).body) }; }
+    catch (e) { unchecked = e.message || String(e); }
     const who = (label, id) => id ? '<tr><th>' + label + '</th><td>' + esc(id.name) + ' &lt;' + esc(id.email) + '&gt; <span class="muted">' + esc(when(id.time)) + ' ' + esc(id.tz) + '</span></td></tr>' : '';
     render(crumbs(repo, c.oid, 'commits', '') +
       '<table>' +
@@ -860,9 +1075,13 @@ const Routes = (() => {
       '<tr><th>tree</th><td class="oid">' + esc(c.tree) + '</td></tr>' +
       (c.parents.length ? '<tr><th>parents</th><td class="oid">' + c.parents.map(p => '<a href=\"' + esc(H(repo, 'commit', p)) + '\">' + esc(p) + '</a>').join('<br>') + '</td></tr>' : '') +
       who('author', c.author) + who('committer', c.committer) +
-      '</table><pre>' + esc(c.message) + '</pre><div id="diff"><p class="muted">reading what changed&hellip;</p></div>');
-    Console.mount('commit', repo, c.oid);
-    await showDiff(repo, c.oid, base, document.getElementById('diff'), c.parents);
+      '</table><pre>' + esc(c.message) + '</pre>' +
+      (unchecked === null ? '<p class="checked">Read from the commit object itself, which hashes to this id.</p>'
+        : '<p class="err">Not checked against the commit\'s id (' + esc(unchecked) + '): this is the canister\'s unchecked account of it.</p>') +
+      '<div id="diff"><p class="muted">reading what changed&hellip;</p></div>');
+    const check = ballotCheck(c.oid);
+    Console.mount('commit', repo, c.oid, check.watch);
+    await showDiff(repo, c.oid, base, document.getElementById('diff'), check);
   }
 
   // How many files open with their lines when the commit is shown; the
@@ -873,27 +1092,43 @@ const Routes = (() => {
   const MAX_DIFF_CHARS = 1000000;
   const isBinary = text => /[\x00-\x08\x0E-\x1F]/.test(text.slice(0, 8000));
 
-  // What `oid` changed against `base`, or against its first parent where
-  // none is named: `parents` are then the commit's, for the links to the
-  // others.
-  async function showDiff(repo, oid, base, box, parents = []) {
-    let d;
+  // What commit `oid` changed against `base`, or against its first parent
+  // where none is named. Every part of it is read from git objects checked
+  // against their ids (objects, above), from `oid` down: the commit, the
+  // base, the trees along the changed paths, and under each file the two
+  // blobs. Nothing of the API's /diff is shown: that answer is unchecked,
+  // and this list sits next to the form that approves the commit. A base
+  // the address names by a ref is the one name the API is asked for, and
+  // the commit it gives is named in full. `check`, where a ballot waits on
+  // this (ballotCheck), is told how it went.
+  async function showDiff(repo, oid, base, box, check) {
+    const say = o => { if (check) check.set(o); };
+    const local = '<code>git fetch</code>, then <code>git show ' + esc(oid) + '</code>, in a clone of your own';
+    let d, named = null;
     try {
-      ({ data: d } = await api(enc(repo) + '/diff/' + encodeURIComponent(oid) + (base ? '?base=' + encodeURIComponent(base) : '')));
+      if (!Objects.isOid(oid)) throw new Error('it is no commit id');
+      if (base) {
+        named = Objects.isOid(base) ? base : (await api(enc(repo) + '/commit/' + encodeURIComponent(base))).data.oid;
+        if (!Objects.isOid(named)) throw new Error('the canister named no commit for the base');
+      }
+      d = await Objects.change(read, oid, named === null ? undefined : named);
     } catch (e) {
-      // A canister from before /diff answers 404 "not found": the commit
-      // is shown as it always was.
-      if (box.isConnected) box.innerHTML = '<p class="muted">what changed could not be read: ' + esc(e.message || e) + '</p>';
+      say({ state: 'failed', why: String(e.message || e) });
+      if (box.isConnected) box.innerHTML = '<p class="err">What changed could not be verified against ' + esc(oid) + ': ' + esc(e.message || e) + '</p>' +
+        '<p class="muted">Nothing unchecked is shown in its place: ' + local + ' shows it.</p>';
       return;
     }
+    say({ state: d.truncated ? 'large' : 'verified', base: d.base, parent: named === null });
     if (!box.isConnected) return;
-    const n = d.files.length;
+    const n = d.files.length, parents = d.parents;
     const against = !d.base ? '&middot; a first commit: every file is new'
       : 'against <a class="oid" href="' + esc(H(repo, 'commit', d.base)) + '">' + esc(short(d.base)) + '</a>' +
         (base ? '' : parents.length > 1 ? ', its first parent' + parents.slice(1).map((p, i) =>
           ' &middot; <a href="' + esc(H(repo, 'commit', oid, p)) + '">against parent ' + (i + 2) + '</a>').join('') : '');
     box.innerHTML = '<h3>' + n + (d.truncated ? ' or more' : '') + ' file' + (n === 1 && !d.truncated ? '' : 's') + ' changed <span class="muted" style="font-weight:400">' + against + '</span></h3>' +
-      (d.truncated ? '<p class="muted">The list stops here: there are more changes than one answer holds, and renames are not paired in a list cut short.</p>' : '') +
+      (d.truncated
+        ? '<p class="err">Too large to verify in the browser: the list stops at ' + Objects.LIMITS.changes + ' changes or ' + Objects.LIMITS.dirs + ' directories read, there are more, and renames are not paired in a list cut short. What is listed is checked; what is not listed is not shown. ' + local + ' shows all of it.</p>'
+        : '<p class="checked">Verified in your browser: every change from ' + (d.base ? 'commit <span class="oid">' + esc(d.base) + '</span>' : 'nothing') + ' to commit <span class="oid">' + esc(oid) + '</span>, read as git objects, each hashed to its id. The lines under a file are from its two blobs, checked the same way as they are read.</p>') +
       d.files.map((f, i) => {
         const at = f.new ? d.commit : d.base;
         const name = (f.old_path ? esc(f.old_path) + ' &rarr; ' : '') + esc(f.path);
@@ -905,15 +1140,22 @@ const Routes = (() => {
       const f = d.files[+el.dataset.i];
       // Read once; a read that failed is tried again when the file is
       // opened again.
-      let read = false;
+      let opened = false;
       const open = () => {
-        if (read || !el.open) return;
-        read = true;
-        fileDiff(repo, d, f).then(r => {
+        if (opened || !el.open) return;
+        opened = true;
+        fileDiff(f).then(r => {
           el.querySelector('.body').innerHTML = r.html;
           if (r.count) el.querySelector('.count').innerHTML = r.count;
         }).catch(e => {
-          read = false;
+          opened = false;
+          // Bytes that are not the blob the tree names: the ballot's form
+          // is told, whatever it was told before.
+          if (e.refused) {
+            say({ state: 'failed', why: String(e.message) });
+            const note = box.querySelector('p.checked');
+            if (note) { note.className = 'err'; note.textContent = 'Not verified: bytes given for a file under this list are not the blob its tree names (' + e.message + '). The list is no ground for an approval.'; }
+          }
           el.querySelector('.body').innerHTML = '<p class="err">' + esc(e.message || e) + ' <span class="muted">(close and open to try again)</span></p>';
         });
       };
@@ -922,26 +1164,25 @@ const Routes = (() => {
     });
   }
 
-  // One file's change: { html, count }. The two blobs are read at the
-  // commits the canister compared, by the paths it named.
-  async function fileDiff(repo, d, f) {
+  // One file's change: { html, count }. The two blobs are read by the ids
+  // the two trees name, and checked against them.
+  async function fileDiff(f) {
     const note = text => ({ html: '<p class="muted">' + text + '</p>' });
     const mode = f.old && f.new && f.old.mode !== f.new.mode ? 'mode ' + esc(f.old.mode) + ' &rarr; ' + esc(f.new.mode) : '';
     // A submodule on either side: there is a commit of another repo to
     // name and no blob to compare.
     const sub = x => x && x.kind === 'commit';
     if (sub(f.old) || sub(f.new)) {
-      const was = x => !x ? 'nothing' : sub(x) ? 'submodule at <span class="oid">' + esc(short(x.oid)) + '</span>' : 'a file';
+      const was = x => !x ? 'nothing' : sub(x) ? 'submodule at <span class="oid">' + esc(x.oid) + '</span>' : 'a file';
       return note(was(f.old) + ' &rarr; ' + was(f.new));
     }
     if (f.old && f.new && f.old.oid === f.new.oid) {
       return note((f.status === 'renamed' ? 'renamed, the content unchanged' : 'the content unchanged') + (mode ? '; ' + mode : ''));
     }
-    // A blob past what the canister gives in one answer is too large
-    // here as well: null.
-    const blob = (commit, path) => api(enc(repo) + '/blob/' + encodeURIComponent(commit) + '/' + enc(path)).then(r => r.data,
-      e => { if (/exceeds the single-response limit/.test(e.message || '')) return null; throw e; });
-    const [a, b] = await Promise.all([f.old ? blob(d.base, f.old_path || f.path) : '', f.new ? blob(d.commit, f.path) : '']);
+    // A blob past the limit is not turned into text. One too large for a
+    // query to answer fails the read, which the file's box then says.
+    const blob = async x => { const o = await read(x.oid, 'blob'); return o.body.length > MAX_DIFF_CHARS ? null : new TextDecoder().decode(o.body); };
+    const [a, b] = await Promise.all([f.old ? blob(f.old) : '', f.new ? blob(f.new) : '']);
     const large = x => x === null || x.length > MAX_DIFF_CHARS;
     if (large(a) || large(b)) return note('too large to compare here' + (mode ? '; ' + mode : ''));
     if (isBinary(a) || isBinary(b)) return note('binary file' + (mode ? '; ' + mode : ''));
@@ -1044,6 +1285,10 @@ const Console = (() => {
   const T = 1_000_000_000_000n;
   // Cycles for humans: T above 0.01 T, otherwise B or M.
   const fmtT = n => { n = BigInt(n); if (n >= 10_000_000_000n) { const whole = n / T, frac = (n % T) / 1_000_000_000n; return whole + '.' + String(frac).padStart(3, '0') + ' T'; } if (n >= 1_000_000_000n) return (Number(n) / 1e9).toFixed(1) + ' B cycles'; return (Number(n) / 1e6).toFixed(0) + ' M cycles'; };
+  // A long id cut to its ends, for a line that only reminds the reader of
+  // one they know. Never for a principal a signature is asked over or a
+  // vote decides on: eight characters of one can be ground out to match
+  // another's, so those are written in full.
   const short = p => p.length > 20 ? p.slice(0, 5) + '...' + p.slice(-3) : p;
   const fmtCycles = n => { const s = fmtT(n); return s.endsWith(' T') ? s + ' cycles' : s; };
   // ICP for humans: e8s to a decimal with the trailing zeros trimmed (at least two places).
@@ -1405,7 +1650,7 @@ const Console = (() => {
     // The fee table, for saying what a deploy costs before it is run.
     const pricing = get('pricing').catch(e => { console.warn('pricing: ' + e.message); return undefined; });
     let html = '<div class="panel"><h3>ownership</h3>' +
-      '<p>owner: ' + (info.owner ? '<span class="oid" title="' + esc(info.owner) + '">' + esc(short(info.owner)) + '</span>' : '<span class="muted">operator (exempt)</span>') +
+      '<p>owner: ' + (info.owner ? '<span class="oid">' + esc(info.owner) + '</span>' : '<span class="muted">operator (exempt)</span>') +
       ' &middot; storage ' + num(info.storage_bytes) + ' bytes' + (info.delinquent ? ' &middot; <b class="bad">behind on rent' + (info.rent_owed ? ': ' + fmtT(info.rent_owed) + ' owed, and a deposit that covers it clears it at the next tick' : '') + '</b>' : '') +
       ' &middot; deploys need ' + num(info.required_votes) + ' approval' + (info.required_votes === 1 ? '' : 's') +
       (info.app_canister ? ' &middot; app canister <span class="oid">' + esc(info.app_canister) + '</span>' : '') +
@@ -1414,7 +1659,7 @@ const Console = (() => {
       '<p>on push, deploys <b id="cfg-deploy">...</b> &middot; site <b id="cfg-site">...</b></p>';
     // A transfer is an offer until the one it names takes it.
     const offered = info.pending_owner, mine = me && offered === me;
-    if (offered) html += '<p>offered to <span class="oid" title="' + esc(offered) + '">' + esc(short(offered)) + '</span>, who owns and pays for it once they accept</p>' +
+    if (offered) html += '<p>offered to <span class="oid">' + esc(offered) + '</span>, who owns and pays for it once they accept</p>' +
       (mine ? form('f-accept', [], 'accept: own this repository and pay for it') + '<p id="f-accept-st" class="status"></p>' : '') +
       (mine || (isOwner && !info.governed) ? form('f-cancel', [], mine ? 'decline' : 'withdraw the offer') + '<p id="f-cancel-st" class="status"></p>' : '');
     // On a governed repo a voter is the policy: removed by vote (below), not here.
@@ -1521,7 +1766,7 @@ const Console = (() => {
       governanceWire(repo, info);
       onsubmit('f-app', async v => { const id = await write('create_app_canister', ['text', 'nat64'], [repo, cycles(v.amount)]); setTimeout(() => location.reload(), 800); return 'created app canister ' + id; });
       onsubmit('f-topup', async v => { await write('top_up_app_canister', ['text', 'nat64'], [repo, cycles(v.amount)]); return 'topped up'; });
-      const wasmLeg = c => c.source_path + ' into ' + (c.target === info.app_canister ? 'the app canister' : short(c.target)) + ' (' + Object.keys(c.mode)[0] + ')';
+      const wasmLeg = c => c.source_path + ' into ' + (c.target === info.app_canister ? 'the app canister' : c.target) + ' (' + Object.keys(c.mode)[0] + ')';
       const evmLeg = c => 'a contract from ' + c.source_path + ' on the EVM chain (gas limit ' + c.gas_limit + ')';
       land('cfg-deploy', Promise.all([deployCfg, evmCfg]), ([w, e]) => w === undefined || e === undefined ? '?' : [w && wasmLeg(w), e && evmLeg(e)].filter(Boolean).join(' and ') || 'nothing (not configured)');
       land('cfg-site', siteCfg, c => c === null ? 'not served' : 'served from ' + (c.root ? c.root + '/' : 'the repo root') + ' at /site/' + repo + '/' + (c.domains && c.domains.length ? ' and at ' + c.domains.map(d => 'https://' + d + '/').join(' ') : '') + (info.required_votes ? ', from the newest approved commit' : ''));
@@ -1635,18 +1880,50 @@ const Console = (() => {
   // the JSON the API returns ({"RequiredVotes":{"k":2}}, ...).
   const CHANGE = { variant: { RequiredVotes: { record: { k: 'nat32' } }, AddVoter: { record: { principal: 'principal' } }, RemoveVoter: { record: { principal: 'principal' } }, Transfer: { record: { new_owner: 'principal' } }, WasmDeploy: { record: { target: 'text', source_path: 'text' } }, DeployMode: { record: { mode: 'text' } }, EvmDeploy: { record: { source_path: 'text', gas_limit: 'nat64' } }, SiteRoot: { record: { root: 'text' } } } };
   const VOTE = { variant: { Approve: 'null', Reject: 'null', Object: 'null' } };
+  // A change in a row of the list, in words. Every principal and canister
+  // id is whole: a voter decides on it.
   const describe = c => {
     const [kind, v] = Object.entries(c)[0];
     return kind === 'RequiredVotes' ? 'require ' + v.k + ' approval' + (v.k === 1 ? '' : 's') + ' per commit'
-      : kind === 'AddVoter' ? 'add voter ' + short(v.principal)
-      : kind === 'RemoveVoter' ? 'remove voter ' + short(v.principal)
-      : kind === 'Transfer' ? 'offer the repository to ' + short(v.new_owner) + ', theirs once they accept (takes the owner\'s approval as well as the votes)'
-      : kind === 'WasmDeploy' ? 'deploy ' + v.source_path + ' into ' + short(v.target)
+      : kind === 'AddVoter' ? 'add voter ' + v.principal
+      : kind === 'RemoveVoter' ? 'remove voter ' + v.principal
+      : kind === 'Transfer' ? 'offer the repository to ' + v.new_owner + ', theirs once they accept (takes the owner\'s approval as well as the votes)'
+      : kind === 'WasmDeploy' ? 'deploy ' + v.source_path + ' into ' + v.target
       : kind === 'DeployMode' ? 'install mode ' + v.mode + (v.mode === 'reinstall' ? ' (WIPES the target\'s state on every deploy)' : '')
       : kind === 'EvmDeploy' ? 'deploy ' + v.source_path + ' to the EVM chain, gas limit ' + v.gas_limit
       : kind === 'SiteRoot' ? 'serve the site from ' + (v.root.replace(/^\/+|\/+$/g, '') || 'the repo\'s root')
       : JSON.stringify(c);
   };
+  // A ballot on a policy change, as the wallet will be asked to sign it:
+  // { args, text }. The call names the change itself, not a proposal's
+  // number, so what is signed is what is voted, whatever the list said of
+  // it. The list is the authority's /api, which no certificate covers; so
+  // the change is rebuilt here from the fields the call encodes and
+  // nothing else, `args` is what is sent, and `text` is those same
+  // arguments written out, every principal whole and as its bytes read
+  // (not as the list spelled it). A change with a kind or a field the
+  // call has none for is refused, not shown in part.
+  function signing(canister, repo, change, decision, reason) {
+    const kinds = change && typeof change === 'object' ? Object.keys(change) : [];
+    const fields = kinds.length === 1 && Object.hasOwn(CHANGE.variant, kinds[0]) ? CHANGE.variant[kinds[0]].record : null;
+    const given = fields && change[kinds[0]];
+    if (!given || typeof given !== 'object') throw new Error('this is no policy change the console can show in full, so it asks no signature for it');
+    const value = (name, type) => {
+      const v = given[name];
+      if (type === 'principal') return IC.principalToText(IC.principalFromText(String(v)));
+      if (type === 'text') { if (typeof v !== 'string') throw new Error(name + ' is not text'); return v; }
+      // nat32, nat64: a whole number, not negative.
+      if (!/^[0-9]+$/.test(String(v))) throw new Error(name + ' is not a whole number');
+      return type === 'nat64' ? BigInt(v) : Number(v);
+    };
+    const record = {};
+    for (const [name, type] of Object.entries(fields)) record[name] = value(name, type);
+    if (!Object.hasOwn(VOTE.variant, decision)) throw new Error('a ballot is Approve, Reject or Object');
+    const lines = ['call propose_policy_change on canister ' + canister, 'repository: ' + repo, 'change: ' + kinds[0]]
+      .concat(Object.entries(record).map(([name, v]) => '  ' + name + ': ' + (typeof v === 'string' ? JSON.stringify(v) : String(v))))
+      .concat(['ballot: ' + decision, 'reason: ' + (reason ? JSON.stringify(reason) : '(none)')]);
+    return { args: [repo, { [kinds[0]]: record }, { [decision]: null }, reason || null], text: lines.join('\n') };
+  }
   const count = p => p.approvals + ' approve' + (p.objections ? ', ' + p.objections + ' object: net ' + (p.approvals - p.objections) : '') + ' of ' + p.required + ' required';
   async function governancePanel(repo, info, isOwner) {
     const canVote = me && (info.owner === me || info.members.some(m => m.principal === me && m.role === 'voter'));
@@ -1671,10 +1948,15 @@ const Console = (() => {
     // the row shows, not on whatever a later read of the list puts at the
     // same index after another voter's ballot applied one.
     html += props.length ? '<table><tr><th>proposed change</th><th>count</th><th>ballots</th>' + (canVote ? '<th></th>' : '') + '</tr>' + props.map(p =>
-      '<tr><td>' + esc(describe(p.change)) + '</td><td>' + esc(count(p)) + '</td><td>' + p.ballots.map(b => '<span class="oid" title="' + esc(b.principal) + '">' + esc(short(b.principal)) + '</span> ' + (b.decision === 'object' ? '<span class="objection">objects' + (b.reason ? ': ' + esc(b.reason) : '') + '</span>' : esc(b.decision + (b.reason ? ' (' + b.reason + ')' : '')))).join('<br>') + '</td>' +
+      '<tr><td>' + esc(describe(p.change)) + '</td><td>' + esc(count(p)) + '</td><td>' + p.ballots.map(b => '<span class="oid">' + esc(b.principal) + '</span> ' + (b.decision === 'object' ? '<span class="objection">objects' + (b.reason ? ': ' + esc(b.reason) : '') + '</span>' : esc(b.decision + (b.reason ? ' (' + b.reason + ')' : '')))).join('<br>') + '</td>' +
       (canVote ? '<td><form class="f-prop" data-change="' + esc(JSON.stringify(p.change)) + '"><button data-v="Approve">approve</button><button data-v="Reject">reject</button><textarea name="reason" maxlength="1024" placeholder="reason, required to object"></textarea><button data-v="Object">object</button></form></td>' : '') + '</tr>').join('') + '</table><p id="prop-st" class="status"></p>'
       : '<p class="muted">no pending policy changes.</p>';
-    if (canVote) html += '<form id="f-propose"><select name="kind"><option value="RequiredVotes">required votes</option><option value="AddVoter">add voter</option><option value="RemoveVoter">remove voter</option><option value="Transfer">transfer to</option><option value="WasmDeploy">deploy path (into the app canister)</option><option value="DeployMode">install mode</option><option value="EvmDeploy">EVM deploy (path, then gas limit)</option><option value="SiteRoot">site root (a directory, or / for the repo root)</option></select><input name="value" placeholder="value"><textarea name="reason" maxlength="1024" placeholder="reason (optional)"></textarea><button>propose and approve</button></form><p id="f-propose-st" class="status"></p>';
+    if (canVote) html += '<form id="f-propose"><select name="kind"><option value="RequiredVotes">required votes</option><option value="AddVoter">add voter</option><option value="RemoveVoter">remove voter</option><option value="Transfer">transfer to</option><option value="WasmDeploy">deploy path (into the app canister)</option><option value="DeployMode">install mode</option><option value="EvmDeploy">EVM deploy (path, then gas limit)</option><option value="SiteRoot">site root (a directory, or / for the repo root)</option></select><input name="value" placeholder="value"><textarea name="reason" maxlength="1024" placeholder="reason (optional)"></textarea><button>propose and approve</button></form><p id="f-propose-st" class="status"></p>' +
+      // What a ballot here signs, before the wallet is asked (signing,
+      // above; governanceWire fills it). Counts, and who has voted, are the
+      // list's and unchecked; the change in this box is what is sent.
+      '<div id="box-prop" class="confirm" hidden><p>The wallet will be asked to sign exactly this call. Read every principal and canister id to its end; the list above is the canister\'s unchecked answer, this is what is sent.</p>' +
+      '<pre id="prop-what"></pre><p><button id="go-prop" type="button">ask the wallet to sign this</button> <button id="cancel-prop" type="button">cancel</button></p></div>';
     return html + '</div>';
   }
   function governanceWire(repo, info) {
@@ -1700,22 +1982,79 @@ const Console = (() => {
       if (kind === 'SiteRoot') return { SiteRoot: { root: value === '/' ? '' : value } };
       throw new Error('unknown change');
     };
-    const cast = async (st, c, decision, reason) => {
-      status(st, 'waiting for wallet...', true);
-      const r = await write('propose_policy_change', ['text', CHANGE, VOTE, { opt: 'text' }], [repo, c, { [decision]: null }, reason || null]);
-      status(st, 'recorded: ' + count(r) + (r.reached ? '; applied' : ''), true);
-      setTimeout(() => location.reload(), 800);
+    // A ballot is asked for in two steps: the box shows the call in full
+    // (signing), and its button sends those very arguments. One at a time:
+    // a second request replaces what the box holds.
+    const what = document.getElementById('prop-what'), sign = document.getElementById('go-prop'), drop = document.getElementById('cancel-prop'), asking = document.getElementById('box-prop');
+    let held = null;
+    const ask = (st, c, decision, reason) => {
+      const s = signing(at('propose_policy_change'), repo, c, decision, reason);
+      held = { st, args: s.args };
+      what.textContent = s.text;
+      asking.hidden = false; sign.disabled = false;
+      status(st, 'read the call in the box below, then ask the wallet to sign it', true);
     };
-    onsubmit('f-propose', async v => { await cast('f-propose-st', change(v.kind, v.value), 'Approve', v.reason.trim()); return 'recorded'; });
-    document.querySelectorAll('form.f-prop').forEach(f => f.querySelectorAll('button').forEach(b => { b.onclick = async e => {
+    if (drop) drop.onclick = () => { held = null; asking.hidden = true; };
+    if (sign) sign.onclick = async () => {
+      const h = held;
+      if (!h || sign.disabled) return;
+      sign.disabled = true;
+      status(h.st, 'waiting for wallet...', true);
+      try {
+        const r = await write('propose_policy_change', ['text', CHANGE, VOTE, { opt: 'text' }], h.args);
+        status(h.st, 'recorded: ' + count(r) + (r.reached ? '; applied' : ''), true);
+        setTimeout(() => location.reload(), 800);
+      } catch (err) { status(h.st, err.message, false); }
+      finally { held = null; asking.hidden = true; }
+    };
+    const propose = document.getElementById('f-propose');
+    if (propose) propose.onsubmit = e => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(propose));
+      try { ask('f-propose-st', change(v.kind, v.value), 'Approve', v.reason.trim()); } catch (err) { status('f-propose-st', err.message, false); }
+    };
+    document.querySelectorAll('form.f-prop').forEach(f => f.querySelectorAll('button').forEach(b => { b.onclick = e => {
       e.preventDefault();
       const decision = b.dataset.v, reason = f.reason.value.trim();
       if (decision === 'Object' && !reason) { status('prop-st', 'an objection needs a reason', false); f.reason.focus(); return; }
-      try { await cast('prop-st', JSON.parse(f.dataset.change), decision, reason); } catch (err) { status('prop-st', err.message, false); }
+      try { ask('prop-st', JSON.parse(f.dataset.change), decision, reason); } catch (err) { status('prop-st', err.message, false); }
     }; }));
   }
 
-  async function commitPanel(repo, oid) {
+  // Whether an approval of commit `oid` may be asked for, given what the
+  // page has checked of it (`o`, the browser's ballotCheck: its state, the
+  // commit it is of, the base the changes were read against) and whether
+  // the voter has ticked the box that says they read it elsewhere:
+  // { line, ok, confirm, approve }. An approval is what gets a commit
+  // served and deployed, so its button is live only once the changes on
+  // the page are verified against the very id the ballot names; with
+  // anything less it takes the tick, and the line says why. Every word of
+  // the line is this page's own, the ids aside, and those are checked to
+  // be ids: nothing an unchecked answer said is repeated in it.
+  function gate(o, oid, sure) {
+    const isOid = x => typeof x === 'string' && /^[0-9a-f]{40}$/.test(x);
+    const local = 'git fetch, then git show ' + oid + ', in a clone of your own';
+    const mine = o && o.oid === oid;
+    if (mine && o.state === 'pending') return { line: 'checking what this page shows against ' + oid + '...', ok: true, confirm: false, approve: false };
+    if (mine && o.state === 'verified' && (o.base === null || isOid(o.base))) {
+      return {
+        line: 'verified in your browser against ' + oid + ': the changes listed on this page are all of those from ' +
+          (o.base === null ? 'nothing (a first commit: every file is new)'
+            : 'commit ' + o.base + (o.parent ? ', its first parent' : ', the base this page compares with. That base is the address\'s or the canister\'s unchecked choice: whether it is what is approved or served now is not checked here')) +
+          ', read as git objects and each hashed to its id. An approval is of the whole commit, not only of these changes; the file browser and every other view are unchecked.',
+        ok: true, confirm: false, approve: true,
+      };
+    }
+    if (mine && o.state === 'large') {
+      return { line: 'too large to verify in the browser: the changes in ' + oid + ' pass what this page reads and checks, and it shows only the first of them. The vote should follow ' + local + '.', ok: false, confirm: true, approve: !!sure };
+    }
+    return {
+      line: 'NOT verified against ' + oid + ': ' + (mine && typeof o.why === 'string' ? o.why : 'nothing on this page was checked against it') + '. What this page shows of the commit is no ground for an approval: the vote should follow ' + local + '.',
+      ok: false, confirm: true, approve: !!sure,
+    };
+  }
+
+  async function commitPanel(repo, oid, watch) {
     const [info, v] = await Promise.all([get(encodeURIComponent(repo) + '/info'), get(encodeURIComponent(repo) + '/votes/' + oid)]);
     // A count with its verb: "1 approves", "2 approve".
     const n = (k, word) => num(k) + ' ' + word + (k === 1 ? 's' : '');
@@ -1731,14 +2070,34 @@ const Console = (() => {
     // An objection counts -1: "3 approve, 1 objects: net 2 of 3 required".
     html += '<p>' + n(v.approvals, 'approve') + (v.objections ? ', ' + n(v.objections, 'object') + ': net ' + (v.approvals - v.objections) : '') + ' of ' + num(v.required) + ' required' + (v.required && !v.reached ? ' (not approved)' : '') + '</p>';
     if (v.ballots.length) html += '<table>' + v.ballots.map(row).join('') + '</table>';
-    if (canVote) html += '<form id="f-vote"><button data-v="Approve">approve</button><button data-v="Reject">reject</button><textarea name="reason" maxlength="1024" placeholder="reason, required to object (up to 1 KB)"></textarea><button data-v="Object">object</button></form><p id="f-vote-st" class="status"></p>';
+    // What the page has checked of this commit (gate, above): for every
+    // reader, and what the approve button waits on.
+    html += '<p id="vote-check" class="status"></p>';
+    if (canVote) html += '<p id="vote-confirm" hidden><label><input type="checkbox" id="vote-sure"> I have read <code>git show ' + esc(oid) + '</code> in a clone of my own, after <code>git fetch</code>, and approve from that, not from this page.</label></p>' +
+      '<form id="f-vote"><button data-v="Approve" id="vote-approve" disabled>approve</button><button data-v="Reject">reject</button><textarea name="reason" maxlength="1024" placeholder="reason, required to object (up to 1 KB)"></textarea><button data-v="Object">object</button></form><p id="f-vote-st" class="status"></p>';
     html += '</div>';
     setTimeout(() => {
+      // The state line and the approve button follow the browser's check
+      // as it goes; with nothing watching the commit, nothing was checked.
+      // Reject and object are not held back: they deploy nothing.
+      const line = document.getElementById('vote-check'), sure = document.getElementById('vote-sure'), tick = document.getElementById('vote-confirm'), approve = document.getElementById('vote-approve');
+      let checked = null;
+      const now = () => gate(checked, oid, !!(sure && sure.checked));
+      const paint = () => {
+        const g = now();
+        if (line) { line.textContent = g.line; line.className = 'status ' + (g.ok ? 'ok' : 'bad'); }
+        if (tick) tick.hidden = !g.confirm;
+        if (approve) approve.disabled = !g.approve;
+      };
+      if (sure) sure.onchange = paint;
+      if (watch) watch(o => { checked = o; paint(); }); else paint();
       const f = document.getElementById('f-vote');
       if (!f) return;
       f.querySelectorAll('button').forEach(b => { b.onclick = async e => {
         e.preventDefault();
         const decision = b.dataset.v, reason = f.reason.value.trim();
+        // The button's state is not the guard: the check is read again.
+        if (decision === 'Approve' && !now().approve) { status('f-vote-st', 'not yet: read the line above the buttons', false); return; }
         if (decision === 'Object' && !reason) { status('f-vote-st', 'an objection needs a reason', false); f.reason.focus(); return; }
         // The limit is in bytes of UTF-8, which maxlength does not count:
         // refuse here rather than after the wallet has signed.
@@ -1794,18 +2153,19 @@ const Console = (() => {
     return '<div class="panel"><form id="f-pull-close"><button>close without merging</button></form><p id="f-pull-close-st" class="status"></p></div>';
   }
 
-  async function mount(view, repo, oid) {
+  // `watch`, for a commit: the browser's check of it (commitPanel).
+  async function mount(view, repo, oid, watch) {
     paintWallet();
     const main = document.getElementById('main');
     try {
       await ready();
       const html = view === 'repos' ? await reposPanel() : view === 'repo' ? await repoPanel(repo)
-        : view === 'pulls' ? await pullsPanel(repo) : view === 'pull' ? await pullPanel(repo, oid) : await commitPanel(repo, oid);
+        : view === 'pulls' ? await pullsPanel(repo) : view === 'pull' ? await pullPanel(repo, oid) : await commitPanel(repo, oid, watch);
       main.insertAdjacentHTML('beforeend', html);
     } catch (e) { main.insertAdjacentHTML('beforeend', '<p class="muted">console unavailable: ' + esc(e.message) + '</p>'); }
   }
   paintWallet();
-  return { mount };
+  return { mount, gate, signing };
 })();
 // === end console ===
 </script>

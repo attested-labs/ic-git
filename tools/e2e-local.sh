@@ -2004,6 +2004,7 @@ if command -v node >/dev/null; then
   expect "console routes (tools/console-routes-test.mjs)" "$(node "$ROOT/tools/console-routes-test.mjs" 2>&1)" 'all passed'
   expect "the browser's line diff (tools/browser-diff-test.mjs)" "$(node "$ROOT/tools/browser-diff-test.mjs" 2>&1)" 'checks passed'
   expect "the console against hostile answers (tools/console-escape-test.mjs)" "$(node "$ROOT/tools/console-escape-test.mjs" 2>&1)" 'checks passed'
+  expect "what a voter is shown, checked against the commit's id (tools/console-objects-test.mjs)" "$(node "$ROOT/tools/console-objects-test.mjs" 2>&1)" '[0-9]+ checks passed'
 fi
 if command -v node >/dev/null; then
   cat >"$WORK/reads.mjs" <<'EOF'
