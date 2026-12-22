@@ -50,10 +50,9 @@ ic-http-certification = "4.0.1"
 ic-certification = "4.0.1"
 ic-git-serve = { path = "../serve" }
 serde_bytes = "0.11"
+futures = "0.3"
 
 [dev-dependencies]
 ic-git-common = { path = "../common", features = ["testing"] }
 # The site host itself, which the copy is tested against (site_hosts.rs).
 site_canister = { path = "../../canisters/site" }
-# Drives the futures the interfaces answer with (side.rs), in tests.
-futures = "0.3"

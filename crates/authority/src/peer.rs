@@ -11,7 +11,7 @@
 use candid::Principal;
 use ic_git_common::call::Canister;
 use ic_git_common::peer::Peer;
-use ic_git_types::git_side::{Attested, Cover, DeployConfigs, GitSide, PushPolicy, RecordKind, Release, Retry, Standing};
+use ic_git_types::git_side::{Attested, Cover, DeployConfigs, GitSide, Paid, PushPolicy, RecordKind, Release, Retry, Standing};
 use ic_git_types::oid::Oid;
 use ic_git_types::side::{Fut, Reply};
 use ic_git_types::wire::{self, send, Staged, Transport};
@@ -175,18 +175,23 @@ impl<T: Transport> GitSide for Git<T> {
         Box::pin(send(&self.transport, wire::SetSiteDomains { repo: repo.into(), domains, proven: Some(proven) }))
     }
 
-    /// With the cycles of its creation attached, when on.
-    fn set_site_host<'a>(&'a self, repo: &'a str, on: bool, cycles: u64) -> Fut<'a, Reply<Result<ic_git_types::git_side::SiteHostChange, String>>> {
+    /// With the cycles of its creation attached, when on, and what the
+    /// git canister kept of them as the IC counts it.
+    fn set_site_host<'a>(&'a self, repo: &'a str, on: bool, cycles: u64) -> Fut<'a, Reply<Paid<Result<ic_git_types::git_side::SiteHostChange, String>>>> {
         let m = wire::SetSiteHost { repo: repo.into(), on, cycles };
         if on {
-            Box::pin(wire::send_paid(&self.transport, m, cycles))
+            Box::pin(wire::send_paid_kept(&self.transport, m, cycles))
         } else {
-            Box::pin(send(&self.transport, m))
+            Box::pin(async move { Ok(Paid { answer: send(&self.transport, m).await?, kept: 0 }) })
         }
     }
 
     fn site_hosts<'a>(&'a self) -> Fut<'a, Reply<Vec<ic_git_types::git_side::SiteHostOf>>> {
         Box::pin(send(&self.transport, wire::SiteHosts {}))
+    }
+
+    fn site_host_cycles<'a>(&'a self, repos: Vec<String>) -> Fut<'a, Reply<Vec<ic_git_types::git_side::SiteHostOf>>> {
+        Box::pin(send(&self.transport, wire::SiteHostCycles { repos }))
     }
 
     /// The git canister's public `get_site` query, called as a message: not
@@ -813,5 +818,32 @@ mod tests {
             }
         }
         assert_eq!(block_on(Git { transport: Balance }.cycle_balance()), Ok(42));
+    }
+
+    /// A turn-on goes with its cycles, and what the git side kept of
+    /// them is the transport's count (on the IC, what was not refunded
+    /// with the answer), whatever `spent` the answer carries; a turn-off
+    /// carries none.
+    #[test]
+    fn a_turn_on_says_what_the_transport_counted_as_kept() {
+        use ic_git_types::git_side::SiteHostChange;
+        struct Counting;
+        impl Transport for Counting {
+            fn call<'a>(&'a self, method: &'static str, _: Vec<u8>) -> Fut<'a, Reply<Vec<u8>>> {
+                assert_eq!(method, "set_site_host");
+                let answer: Result<SiteHostChange, String> = Ok(SiteHostChange { canister: None, spent: 0, returned: 77 });
+                ic_git_types::side::ready(Ok(candid::encode_one(answer).unwrap()))
+            }
+            fn call_paid_kept<'a>(&'a self, method: &'static str, arg: Vec<u8>, cycles: u64) -> Fut<'a, Reply<(Vec<u8>, u64)>> {
+                assert_eq!(cycles, 1_000);
+                Box::pin(async move { Ok((self.call(method, arg).await?, 600)) })
+            }
+        }
+        let git = Git { transport: Counting };
+        let on = block_on(git.set_site_host("r", true, 1_000)).unwrap();
+        assert_eq!(on.kept, 600);
+        assert_eq!(on.answer.unwrap().spent, 0, "the git side's word, which charges nothing");
+        let off = block_on(git.set_site_host("r", false, 0)).unwrap();
+        assert_eq!((off.kept, off.answer.unwrap().returned), (0, 77));
     }
 }

@@ -1439,7 +1439,7 @@ fn set_pricing(p: tenancy::Pricing) -> Result<(), String> {
 #[ic_cdk::update(guard = "is_admin")]
 async fn charge_rent_now() -> (u32, u64) {
     let rent = tenancy::charge_rent_all();
-    ic_git_authority::funding::top_up_site_hosts().await;
+    let _ = ic_git_authority::funding::top_up_site_hosts().await;
     rent
 }
 
@@ -1883,6 +1883,14 @@ async fn set_site_domains(repo: String, domains: Vec<String>) -> Result<(), Stri
 #[ic_cdk::update]
 async fn set_site_host(repo: String, on: bool) -> Result<Option<candid::Principal>, String> {
     tenancy::set_site_host(&repo, &caller(), operator(), on).await
+}
+
+/// What the authority's side has on record of the repo's site host: the
+/// canister it tops up, what the owner has paid in for it and not had
+/// back (the most a turn-off credits), and its top-ups.
+#[ic_cdk::query]
+fn get_site_host_record(repo: String) -> Option<ic_git_authority::site_hosts::HostRecord> {
+    ic_git_authority::site_hosts::get(&repo)
 }
 
 /// A repo's site host, if it has one (docs/LARGE_SITES.md, section 1).

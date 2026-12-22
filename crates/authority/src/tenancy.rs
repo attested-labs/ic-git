@@ -206,7 +206,7 @@ pub fn arm_rent_timer() {
         let _ = charge_rent_all();
         refresh_allowance_covers(now_ns());
         let _ = crate::funding::top_up_git().await;
-        crate::funding::top_up_site_hosts().await;
+        let _ = crate::funding::top_up_site_hosts().await;
     });
 }
 
@@ -2366,45 +2366,128 @@ pub async fn set_site(repo: &str, who: &Principal, operator: bool, root: String)
 /// (the commit the voters approved, from the root they voted for).
 ///
 /// On, the owner pays `SITE_HOST_CYCLES` (the IC's creation fee and what
-/// the host holds after), sent with the call; what the git side did not
-/// spend (the site had its host already) and a refusal are refunded. Off,
-/// the cycles the host held come back to this canister, and to the
-/// owner's balance. An operator's call, and an exempt repo, pay from this
-/// canister's own cycles, and get nothing back. The answer is the host
-/// when on.
+/// the host holds after), sent with the call. What the git side did not
+/// keep of them is refunded: by the IC's count of what came back with
+/// the answer (`Paid::kept`), not by what the answer says. A repo whose
+/// host is on this side's record (site_hosts.rs) is answered from it:
+/// nothing is charged and nothing sent. Off, the host's cycles come back
+/// in a call of their own (`site_host_returned`), which credits the
+/// owner what arrived, up to what the record says they paid in and have
+/// not had back; nothing is credited by what the turn-off answers. An
+/// operator's call, and an exempt repo, pay from this canister's own
+/// cycles, and count nothing as paid in. The answer is the host when on.
+///
+/// Until 2026-12-22 both refunds were the git side's word: on, the
+/// charge less the `spent` it answered; off, the `returned` it answered,
+/// for a repo that might never have had a host (an audit high).
 pub async fn set_site_host(repo: &str, who: &Principal, operator: bool, on: bool) -> Result<Option<Principal>, String> {
-    use ic_git_types::git_side::SITE_HOST_CYCLES;
+    use ic_git_types::git_side::{Paid, SITE_HOST_CYCLES};
     use ic_git_types::side::Failure;
-    let m = can_admin(repo, who, operator)?;
+    can_admin(repo, who, operator)?;
     if !on {
+        // A read a git side from before 2026-12-22 has no method for: its
+        // turn-off sent the host's cycles here with nothing to say whose
+        // they were, and the owner would be credited none of them.
+        if let Err(f) = crate::to_git::site_host_cycles(vec![repo.to_string()]).await {
+            return Err(format!("the site host was not turned off: the git side did not answer ({f}); nothing was changed, try again"));
+        }
         return match crate::to_git::set_site_host(repo, false, 0).await {
-            Ok(Ok(c)) => {
-                if !operator && !exempt(&m) {
-                    refund_action(m.owner, c.returned);
-                }
+            Ok(Paid { answer: Ok(_), .. }) => {
+                crate::site_hosts::turned_off(repo);
                 Ok(None)
             }
-            Ok(Err(e)) => Err(e),
-            Err(f) => Err(format!("the site host could not be turned off ({f}); the git canister's get_site_host says whether it is there")),
+            Ok(Paid { answer: Err(e), .. }) => Err(e),
+            Err(f) => Err(format!("the site host could not be turned off ({f}); the git canister's get_site_host says whether it is there, and what it held is credited when it arrives")),
         };
     }
+    if let Some(host) = crate::site_hosts::get(repo).and_then(|r| r.canister) {
+        return Ok(Some(host));
+    }
     let payer = if operator { None } else { charge_action(repo, SITE_HOST_CYCLES, "a site host")? };
+    // On record before the cycles go: a creation the IC refuses sends
+    // them back while this call is still out.
+    if payer.is_some() {
+        crate::site_hosts::paid_in(repo, SITE_HOST_CYCLES);
+    }
+    let give_back = |cycles: u64| {
+        if payer.is_some() {
+            crate::site_hosts::paid_back(repo, cycles);
+        }
+        refund_action(payer, cycles);
+    };
     match crate::to_git::set_site_host(repo, true, SITE_HOST_CYCLES).await {
-        Ok(Ok(c)) => {
-            refund_action(payer, SITE_HOST_CYCLES.saturating_sub(c.spent));
+        Ok(Paid { answer, kept }) => {
+            give_back(SITE_HOST_CYCLES.saturating_sub(kept));
+            let c = answer?;
+            if let Some(host) = c.canister {
+                crate::site_hosts::turned_on(repo, host);
+            }
             Ok(c.canister)
         }
-        Ok(Err(e)) => {
-            refund_action(payer, SITE_HOST_CYCLES);
-            Err(e)
-        }
         Err(Failure::NotDelivered(e)) => {
-            refund_action(payer, SITE_HOST_CYCLES);
+            give_back(SITE_HOST_CYCLES);
             Err(format!("the git side was not reached ({e}); nothing was charged"))
         }
-        Err(Failure::Lost(e)) => Err(format!("the git side's answer was lost ({e}); the host may have been made: the git canister's get_site_host says")),
+        Err(Failure::Lost(e)) => Err(format!("the git side's answer was lost ({e}); the host may have been made: the git canister's get_site_host says, and set_site_host again takes it on record")),
     }
 }
+
+/// Charge the repo's owner for `bytes` the git side is about to send the
+/// repo's site host (`AuthoritySide::charge_copy`): a push's base fee and
+/// each byte at the price of a byte pushed (`Cover::charge`), since the
+/// git canister inflates and sends every one of them, and pays the IC by
+/// the byte for the call that carries it. Until 2026-12-22 a copy was
+/// charged to nobody (an audit medium): a branch moved back and forth
+/// between two large trees by pushes of a few bytes had the git canister
+/// send a whole bundle each time, at its own cost.
+///
+/// The fee comes out of the owner's hourly allowance of push fees
+/// (`push_fees_per_hour`), as a push's does: what a git canister that
+/// asked for charges no copy made could take from a balance in an hour is
+/// what it could before. One that does not fit is refused, and the git
+/// side sends nothing until it does. The bytes are stored on the host,
+/// not here, so they count toward no rent. `seq` is the git side's number
+/// for the charge: the one last taken for the repo, asked again because
+/// its answer was lost, is answered and not charged again. An exempt repo
+/// pays nothing.
+pub fn charge_copy(repo: &str, seq: u64, bytes: u64) -> Result<(), String> {
+    use ic_git_types::git_side::MAX_COPY_CHARGE_BYTES;
+    if bytes > MAX_COPY_CHARGE_BYTES {
+        return Err(format!("a charge for {bytes} bytes is more than any step of a copy comes to ({MAX_COPY_CHARGE_BYTES})"));
+    }
+    let m = existing(repo)?;
+    let key = format!("{COPY_CHARGED}{repo}");
+    if crate::kv::get_json::<u64>(&key) == Some(seq) {
+        return Ok(());
+    }
+    if exempt(&m) {
+        crate::kv::set_json(&key, &seq);
+        return Ok(());
+    }
+    if m.delinquent {
+        return Err(format!("repo {repo} is behind on storage rent; deposit cycles to resume"));
+    }
+    let owner = m.owner.expect("non-exempt repo has an owner");
+    let p = pricing();
+    let fee = Cover::of(0, 0, p.push_base, p.push_per_byte).charge(bytes, 0);
+    let (hourly, now) = (push_fees_per_hour(&p), now_ns());
+    let left = push_allowance(&owner, hourly, now);
+    if fee > left {
+        let minutes = (fee as u128 * 60).div_ceil(hourly.max(1) as u128);
+        return Err(format!(
+            "repo {repo}'s owner has been charged the push fees an hour allows ({hourly} cycles, push_fees_per_hour); this step of the copy, {fee} cycles, fits again within {minutes} minutes"
+        ));
+    }
+    debit(&owner, fee, "a copy to the site host")?;
+    set_push_allowance(&owner, left - fee, now);
+    // The copy is git-side work: its fee funds the git canister.
+    crate::funding::earn(fee);
+    crate::kv::set_json(&key, &seq);
+    Ok(())
+}
+
+/// The number of the last copy charge taken for each repo (`charge_copy`).
+const COPY_CHARGED: &str = "tenancy:copy-charged:";
 
 /// Name a site's own domains (docs/TENANCY.md, "Custom domains"), which
 /// the git side keeps: owner or operator. Each name the list adds, one the

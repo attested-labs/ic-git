@@ -261,6 +261,16 @@ impl AuthoritySide for Authority {
         ready(Ok(()))
     }
 
+    /// In one canister no cycles cross: the git side says what the host
+    /// sent back to this canister, and it is this canister's own word.
+    fn site_host_returned<'a>(&'a self, repo: &'a str, cycles: u64) -> Fut<'a, Reply<u64>> {
+        ready(Ok(crate::site_hosts::returned(repo, cycles)))
+    }
+
+    fn charge_copy<'a>(&'a self, repo: &'a str, seq: u64, bytes: u64) -> Fut<'a, Reply<Result<(), String>>> {
+        ready(Ok(crate::tenancy::charge_copy(repo, seq, bytes)))
+    }
+
     /// One canister is both sides: its record is `ic-git#canister`,
     /// which its controller publishes through `registry_publish_canister`.
     fn publish_git_record<'a>(&'a self, _commit_hex: &'a str, _module_sha256_hex: &'a str) -> Fut<'a, Reply<Result<Published, String>>> {

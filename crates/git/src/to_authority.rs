@@ -90,3 +90,15 @@ pub async fn publish_git_record(commit_hex: &str, module_sha256_hex: &str) -> Re
 pub async fn publish_site_host_record(commit_hex: &str, module_sha256_hex: &str) -> Reply<Result<Published, String>> {
     via!(publish_site_host_record(commit_hex, module_sha256_hex))
 }
+
+/// Hand the authority cycles a site host of the repo held, which it
+/// credits the owner by what arrives (site_hosts::settle).
+pub async fn site_host_returned(repo: &str, cycles: u64) -> Reply<u64> {
+    via!(site_host_returned(repo, cycles))
+}
+
+/// Have the authority charge the repo's owner for `bytes` about to be
+/// sent to the repo's site host, as charge number `seq` (site_hosts::pay).
+pub async fn charge_copy(repo: &str, seq: u64, bytes: u64) -> Reply<Result<(), String>> {
+    via!(charge_copy(repo, seq, bytes))
+}

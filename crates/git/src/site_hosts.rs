@@ -9,21 +9,39 @@
 //! - **On** (`turn_on`): create a canister on this canister's subnet with
 //!   the cycles the authority sent (the owner's), this canister its only
 //!   controller, and install the module. Then the copy.
-//! - **The copy** (`sync`), at every change of the site
+//! - **The copy** (`sync`, in steps: `step`), at every change of the site
 //!   (`certify::site_changed`) and after an upgrade: the bundle as this
 //!   canister serves it (`site::bundle`), the blobs the host lacks sent in
 //!   chunks under 2 MiB, the pages staged, and the commit named with the
 //!   hash of its pages (ic_git_serve::host). The host serves the commit
 //!   once it has certified it whole.
-//! - **Domains** (`send_domains`, in each copy): the site's domains, which
+//! - **Who pays for a copy**: the repo's owner, for every byte sent (the
+//!   blobs the host lacks, the pages staged), charged by the authority
+//!   before the bytes go (`pay`, `AuthoritySide::charge_copy`) at the
+//!   price of a byte pushed. Whatever started the copy: a push, an
+//!   approval, a new root, the host turned on (the whole site), a copy
+//!   tried again (what has not arrived: the host keeps the blobs it was
+//!   sent, and bytes charged and not yet sent are counted, `Meter`), this
+//!   canister's upgrade (nothing, for a host that is current). An owner
+//!   who does not pay is sent nothing, and the host's record says why. A
+//!   repo's copies are counted too, `COPIES_PER_DAY` at most.
+//! - **The worker** (`turn`) gives each repo due one step at a time, in
+//!   turn, so a large copy does not hold up another site's. A copy that
+//!   failed is tried again after a minute, then two, doubling up to an
+//!   hour (`backoff`); a host the IC shows with no module is installed
+//!   again.
+//! - **Domains** (`send_domains`, at each step of a copy): the site's domains, which
 //!   the host serves and lists at `/.well-known/ic-domains`, and this
 //!   canister then does not (site.rs `hosted`). On and off move them.
-//! - **Off** (`turn_off`): the host's cycles sent back to the authority
-//!   (to the owner's balance), then the host stopped and deleted.
+//! - **Off** (`turn_off`): the host's cycles drained to this canister and
+//!   kept owed to the repo (`owed`) until the authority has taken them
+//!   (`settle`, `AuthoritySide::site_host_returned`), which credits the
+//!   owner by what arrives; then the host stopped and deleted.
 //!
 //! The authority decides who may turn a host on or off and charges the
-//! owner (docs/TENANCY.md, "Site hosts"); it tops the hosts up from the
-//! owner's balance (`list`).
+//! owner (docs/TENANCY.md, "Site hosts"); it tops up the hosts it has on
+//! record from the owners' balances, and asks this canister only what
+//! they hold (`read`).
 
 use crate::store;
 use candid::{CandidType, Principal};
@@ -32,7 +50,7 @@ use ic_git_serve::{chunk_count, chunk_span};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -148,9 +166,16 @@ thread_local! {
     /// The repos whose host a call is creating, copying to or deleting.
     /// Heap: an upgrade ends every call.
     static BUSY: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
-    /// The repos whose host is due a copy, and whether a worker runs.
-    static DUE: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// The repos whose host is due a step of a copy, in the order they
+    /// get one, and whether a worker runs.
+    static DUE: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
     static WORKING: Cell<bool> = const { Cell::new(false) };
+    /// The copies under way: what each host still lacks (`Plan`).
+    static PLANS: RefCell<BTreeMap<String, Plan>> = const { RefCell::new(BTreeMap::new()) };
+    /// How many times in a row each repo's copy has failed, and the repos
+    /// a timer will try again.
+    static TRIES: RefCell<BTreeMap<String, u32>> = const { RefCell::new(BTreeMap::new()) };
+    static WAITING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// A repo's turn at its site host, given back when dropped.
@@ -172,22 +197,34 @@ impl Drop for Turn {
     }
 }
 
-/// The copy the site's change calls for, if it has a host.
+fn enqueue(repo: &str) {
+    DUE.with(|d| {
+        let mut d = d.borrow_mut();
+        if !d.iter().any(|r| r == repo) {
+            d.push_back(repo.to_string());
+        }
+    });
+}
+
+/// The copy the site's change calls for, if it has a host: now, however
+/// its last copy went.
 pub fn changed(repo: &str) {
     if get(repo).is_none() {
         return;
     }
-    DUE.with(|d| d.borrow_mut().insert(repo.to_string()));
+    TRIES.with(|t| t.borrow_mut().remove(repo));
+    enqueue(repo);
     arm();
 }
 
 /// After this canister's install or upgrade: every host is upgraded to
 /// the module carried here, if it runs another, and copied to again
 /// (a copy cut off by the upgrade goes on; one that is current sends
-/// nothing).
+/// nothing), and what hosts returned and the authority has not taken is
+/// offered it again (`settle`).
 pub fn resume() {
     for (repo, _) in list() {
-        DUE.with(|d| d.borrow_mut().insert(repo));
+        enqueue(&repo);
     }
     arm();
 }
@@ -203,10 +240,46 @@ fn arm() {
 #[cfg(not(target_arch = "wasm32"))]
 fn arm() {}
 
-/// The worker: each host due, one at a time, upgraded first if it runs
-/// another module than the one carried here, then copied to. A failure
-/// is on the host's record, and a call that did not go through is tried
-/// again a minute later.
+/// How long after its `tries`-th failure in a row a copy is tried again,
+/// in seconds: a minute, doubling, an hour at most. Until 2026-12-22 it
+/// was a minute every time, for good: a host that was frozen, or whose
+/// owner had stopped paying, was called every minute at this canister's
+/// cost.
+pub fn backoff(tries: u32) -> u64 {
+    (60u64 << tries.saturating_sub(1).min(6)).min(3600)
+}
+
+/// One turn of the worker: the repo at the front of the queue takes one
+/// step of its copy (`step`), and, not done, goes to the back, behind
+/// every other repo due. So each site waits one step of each other, not
+/// a whole copy: until 2026-12-22 the worker finished one site before it
+/// began the next, and a tenant who kept a large copy going held up every
+/// other host's. `None` when no repo is due.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(crate) async fn turn<H: Host>(host_of: impl Fn(Principal) -> H) -> Option<(String, Result<Progress, Failed>)> {
+    let repo = DUE.with(|d| d.borrow_mut().pop_front())?;
+    let Some(h) = get(&repo) else {
+        PLANS.with(|p| p.borrow_mut().remove(&repo));
+        return Some((repo, Ok(Progress::Done)));
+    };
+    let result = step(&repo, &host_of(h.canister)).await;
+    match result {
+        Ok(Progress::More) => enqueue(&repo),
+        Ok(Progress::Done) => {
+            TRIES.with(|t| t.borrow_mut().remove(&repo));
+        }
+        Err(_) => {}
+    }
+    Some((repo, result))
+}
+
+/// The worker: what hosts returned settled first, then turns (`turn`)
+/// until no repo is due. A repo's host is upgraded before its copy
+/// begins, if it runs another module than the one carried here. A
+/// failure is on the host's record; a call that did not go through, a
+/// copy its owner does not pay for and one past the day's count are
+/// tried again later (`backoff`), an answer that refused the site not
+/// until the site changes.
 #[cfg(target_arch = "wasm32")]
 async fn work() {
     struct Working;
@@ -216,24 +289,91 @@ async fn work() {
         }
     }
     let _working = Working;
-    while let Some(repo) = DUE.with(|d| d.borrow_mut().pop_first()) {
-        let Some(h) = get(&repo) else { continue };
-        let result = match upgrade(&repo, &h).await {
-            Ok(()) => sync(&repo, &Remote(h.canister)).await,
-            Err(e) => Err(Failed::Call(e)),
-        };
-        if let Err(Failed::Call(_)) = result {
-            ic_cdk_timers::set_timer(std::time::Duration::from_secs(60), async move { changed(&repo) });
+    settle_all().await;
+    while let Some(repo) = DUE.with(|d| d.borrow().front().cloned()) {
+        if !PLANS.with(|p| p.borrow().contains_key(&repo)) {
+            if let Some(h) = get(&repo) {
+                if let Err(e) = upgrade(&repo, &h).await {
+                    DUE.with(|d| d.borrow_mut().retain(|r| *r != repo));
+                    failed(&repo, Failed::Call(e)).await;
+                    continue;
+                }
+            }
+        }
+        if let Some((repo, Err(f))) = turn(Remote).await {
+            failed(&repo, f).await;
         }
     }
 }
 
-/// Why a copy stopped: a call that did not go through (tried again), or
-/// an answer that refused it (on record until the site changes).
+/// A repo's copy failed: tried again later, unless the host refused the
+/// site. A host that answered no call is looked at first: one the IC
+/// shows with no module (it ran dry, and the IC took its code and what
+/// it held) is marked for a fresh install, which the next try makes,
+/// rather than called again as it is.
+#[cfg(target_arch = "wasm32")]
+async fn failed(repo: &str, f: Failed) {
+    match f {
+        Failed::Refused(_) => return,
+        Failed::Call(_) => {
+            if let Some(h) = get(repo) {
+                let status: Result<StatusReply, String> = ic_dev_kit_rs::intercanister::call(management(), "canister_status", (Id { canister_id: h.canister },)).await;
+                if status.is_ok_and(|s| s.module_hash.is_none()) {
+                    emptied(repo);
+                }
+            }
+        }
+        Failed::Unpaid(_) | Failed::Later(_) => {}
+    }
+    let tries = TRIES.with(|t| {
+        let mut t = t.borrow_mut();
+        let n = t.entry(repo.to_string()).or_insert(0);
+        *n += 1;
+        *n
+    });
+    if !WAITING.with(|w| w.borrow_mut().insert(repo.to_string())) {
+        return;
+    }
+    let repo = repo.to_string();
+    ic_cdk_timers::set_timer(std::time::Duration::from_secs(backoff(tries)), async move {
+        WAITING.with(|w| w.borrow_mut().remove(&repo));
+        if get(&repo).is_some() {
+            enqueue(&repo);
+            arm();
+        }
+    });
+}
+
+/// The host holds no module, so nothing of what it was sent: its record
+/// says so, and the next try installs the module and copies the site
+/// whole.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn emptied(repo: &str) {
+    if let Some(mut h) = get(repo) {
+        h.module = String::new();
+        (h.commit, h.manifest, h.domains) = (None, None, None);
+        h.error = Some("the host held no module; it is installed again".into());
+        save(repo, &h);
+    }
+}
+
+/// Why a copy stopped: a call that did not go through, a copy the owner
+/// does not pay for, or one past the day's count (each tried again
+/// later), or an answer that refused it (on record until the site
+/// changes).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failed {
     Call(String),
     Refused(String),
+    Unpaid(String),
+    Later(String),
+}
+
+/// Whether a copy has more steps to take.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Progress {
+    More,
+    Done,
 }
 
 /// The management canister's arguments, as far as these calls use them.
@@ -282,14 +422,44 @@ struct Id {
 #[derive(CandidType, Deserialize)]
 struct StatusReply {
     cycles: candid::Nat,
+    module_hash: Option<ByteBuf>,
 }
 
 /// What a site host holds, as the IC's `canister_status` tells this
 /// canister, its controller: it answers for a host that is frozen, which
 /// runs no call of its own. None if the read failed.
 pub async fn cycles_of(canister: Principal) -> Option<u128> {
-    let status: Result<StatusReply, String> = ic_dev_kit_rs::intercanister::call(management(), "canister_status", (Id { canister_id: canister },)).await;
-    status.ok().map(|s| u128::try_from(s.cycles.0).unwrap_or(u128::MAX))
+    #[cfg(target_arch = "wasm32")]
+    {
+        let status: Result<StatusReply, String> = ic_dev_kit_rs::intercanister::call(management(), "canister_status", (Id { canister_id: canister },)).await;
+        status.ok().map(|s| u128::try_from(s.cycles.0).unwrap_or(u128::MAX))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = canister;
+        None
+    }
+}
+
+/// These hosts, each with what it holds, read from the IC all at once:
+/// one after another, as until 2026-12-22, the reads of enough hosts
+/// outlasted the bounded wait of the call that asked, and the authority
+/// topped up none (an audit medium). No more than `SITE_HOST_PAGE` are
+/// read at a time.
+pub async fn read(hosts: Vec<(String, Principal)>) -> Vec<ic_git_types::git_side::SiteHostOf> {
+    let mut out = Vec::with_capacity(hosts.len());
+    for page in hosts.chunks(ic_git_types::git_side::SITE_HOST_PAGE) {
+        let cycles = futures::future::join_all(page.iter().map(|(_, c)| cycles_of(*c))).await;
+        out.extend(page.iter().zip(cycles).map(|((repo, canister), cycles)| ic_git_types::git_side::SiteHostOf { repo: repo.clone(), canister: *canister, cycles }));
+    }
+    out
+}
+
+/// What the hosts of these repos hold: a page of them at most, a repo
+/// asked twice answered once, one with no host left out.
+pub async fn read_page(repos: Vec<String>) -> Vec<ic_git_types::git_side::SiteHostOf> {
+    let asked: BTreeSet<String> = repos.into_iter().take(ic_git_types::git_side::SITE_HOST_PAGE).collect();
+    read(asked.into_iter().filter_map(|r| get(&r).map(|h| (r, h.canister))).collect()).await
 }
 
 fn management() -> Principal {
@@ -365,13 +535,12 @@ pub async fn turn_on(repo: &str, cycles: u64) -> Result<Principal, String> {
         Ok(c) => c,
         Err(e) => {
             // The IC refused the creation and its cycles came back here:
-            // they go back to the authority, which refunds the owner.
-            if let Some(a) = authority {
-                let back: Result<(), String> =
-                    ic_dev_kit_rs::intercanister::call_with_payment(management(), "deposit_cycles", (Id { canister_id: a },), cycles as u128).await;
-                if let Err(b) = back {
-                    ic_cdk::println!("site host for {repo}: {cycles} cycles kept here, not sent back ({b})");
-                }
+            // they are the repo's, owed until the authority has taken them
+            // back, which credits the owner by what arrives.
+            if authority.is_some() {
+                owe(repo, cycles);
+                drop(_turn);
+                settle(repo).await;
             }
             return Err(format!("create_canister: {e}"));
         }
@@ -400,16 +569,81 @@ fn accept(cycles: u64) -> u64 {
     }
 }
 
-/// Send the host's cycles to `to` (the authority, which credits the
-/// owner), then stop and delete it. `Ok` with what was sent back; a repo
-/// with no host is `Ok(0)`. A host too short of cycles to send any back
-/// is deleted all the same.
-pub async fn turn_off(repo: &str, to: Principal) -> Result<u64, String> {
-    let Some(h) = get(repo) else { return Ok(0) };
-    let _turn = Turn::take(repo)?;
-    let drained: Result<Result<u128, String>, String> = ic_dev_kit_rs::intercanister::call(h.canister, "drain", (to,)).await;
-    let returned = match drained {
-        Ok(Ok(n)) => n,
+const OWED: &str = "sitehost-owed:";
+
+/// The cycles hosts of this repo sent back here and the authority has
+/// not taken yet.
+pub fn owed(repo: &str) -> u64 {
+    crate::kv::get_json(&format!("{OWED}{repo}")).unwrap_or(0)
+}
+
+fn set_owed(repo: &str, cycles: u64) {
+    if cycles == 0 {
+        crate::kv::remove(&format!("{OWED}{repo}"));
+    } else {
+        crate::kv::set_json(&format!("{OWED}{repo}"), &cycles);
+    }
+}
+
+fn owe(repo: &str, cycles: u64) {
+    set_owed(repo, owed(repo).saturating_add(cycles));
+}
+
+/// Hand the authority what is owed to the repo (`AuthoritySide::
+/// site_host_returned`, the cycles with the call): it credits the owner
+/// by what arrives. Taken off record before the call and put back if the
+/// call did not go through, so the cycles go across once, whatever
+/// becomes of the call that drained the host: until 2026-12-22 they went
+/// straight from the host to the authority, which credited what the
+/// turn-off then answered, and a turn-off that failed after the drain, or
+/// whose answer was lost, left the owner without them. A call whose
+/// answer was lost is counted as made: the call waits for its answer
+/// however long, so the IC loses none, and counted the other way the
+/// cycles could go twice. Answers what the authority took.
+pub async fn settle(repo: &str) -> u64 {
+    let cycles = owed(repo);
+    if cycles == 0 {
+        return 0;
+    }
+    set_owed(repo, 0);
+    match crate::to_authority::site_host_returned(repo, cycles).await {
+        Ok(_) => cycles,
+        Err(ic_git_types::side::Failure::Lost(e)) => {
+            ic_cdk::println!("site host of {repo}: {cycles} cycles sent to the authority, its answer lost ({e})");
+            cycles
+        }
+        Err(_) => {
+            owe(repo, cycles);
+            0
+        }
+    }
+}
+
+/// `settle`, for every repo owed something: at the worker's start, so
+/// after each upgrade and each change of a site.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+async fn settle_all() {
+    for key in crate::kv::keys_with_prefix(OWED) {
+        settle(&key[OWED.len()..]).await;
+    }
+}
+
+/// Drain the host's cycles to this canister, owed to the repo from then
+/// on (`owed`), stop and delete the host, and hand the authority what is
+/// owed (`settle`). `Ok` with what the authority took; a repo with no
+/// host has only what is still owed settled. A host too short of cycles
+/// to send any back is deleted all the same. A call that fails part way
+/// is made again: what was drained stays owed, and is handed over once.
+pub async fn turn_off(repo: &str) -> Result<u64, String> {
+    let Some(h) = get(repo) else { return Ok(settle(repo).await) };
+    let turn = Turn::take(repo)?;
+    let me = ic_cdk::api::canister_self();
+    let drained: Result<Result<u128, String>, String> = ic_dev_kit_rs::intercanister::call(h.canister, "drain", (me,)).await;
+    match drained {
+        Ok(Ok(n)) => owe(repo, u64::try_from(n).unwrap_or(u64::MAX)),
+        // Drained by a call before this one, which then failed: stopped
+        // since, it answers no drain, and holds what a drain leaves.
+        _ if owed(repo) > 0 => {}
         other => {
             // Frozen, or with no module: what it holds is the freezing
             // reserve at most, which no call can move.
@@ -418,9 +652,8 @@ pub async fn turn_off(repo: &str, to: Principal) -> Result<u64, String> {
             if cycles > 10_000_000_000 {
                 return Err(format!("the site host's cycles could not be sent back ({other:?}); nothing was deleted, try again"));
             }
-            0
         }
-    };
+    }
     ic_dev_kit_rs::intercanister::call::<_, ()>(management(), "stop_canister", (Id { canister_id: h.canister },))
         .await
         .map_err(|e| format!("stop_canister: {e}"))?;
@@ -428,8 +661,10 @@ pub async fn turn_off(repo: &str, to: Principal) -> Result<u64, String> {
         .await
         .map_err(|e| format!("delete_canister: {e}"))?;
     forget(repo);
+    PLANS.with(|p| p.borrow_mut().remove(repo));
     hosting_changed(repo);
-    Ok(u64::try_from(returned).unwrap_or(u64::MAX))
+    drop(turn);
+    Ok(settle(repo).await)
 }
 
 /// The pages of the site as this canister serves it, for its host, and
@@ -461,16 +696,184 @@ fn cleared() -> String {
     hex::encode(manifest_hash(&[]))
 }
 
+/// The most copies a repo's host is begun in a day (of the IC's clock,
+/// from midnight UTC): one every quarter of an hour. The bytes a copy
+/// sends are its owner's to pay (`pay`); what begins one is not: the walk
+/// of the bundle, the asks of what the host lacks. The count bounds that,
+/// for a branch moved over and over, and for a copy that fails and is
+/// tried again. One past it waits for the next day, and the host's record
+/// says so.
+pub const COPIES_PER_DAY: u32 = 96;
+
+/// The most bytes of blobs one step of a copy sends, but that a step
+/// sends one blob at least, whatever its size: what one site's copy does
+/// before another's gets its turn.
+pub const COPY_STEP: u64 = 16 << 20;
+
+const DAY_NS: u64 = 86_400_000_000_000;
+const METER: &str = "sitehost-meter:";
+
+/// What a repo's copies have come to (`sitehost-meter:<repo>`), kept when
+/// its host is turned off, so off and on again begins no new count.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+struct Meter {
+    /// The copies begun on `day` (days since 1970, UTC).
+    day: u64,
+    copies: u32,
+    /// The number of the last charge the authority answered; the next is
+    /// asked under the one after it.
+    seq: u64,
+    /// A charge asked and not yet answered: asked again as it was, under
+    /// the same number, which the authority charges once.
+    asking: u64,
+    /// Bytes charged and not yet sent: a copy that stops between its
+    /// charge and its sends is not charged for them again.
+    prepaid: u64,
+}
+
+fn meter(repo: &str) -> Meter {
+    crate::kv::get_json(&format!("{METER}{repo}")).unwrap_or_default()
+}
+
+fn save_meter(repo: &str, m: &Meter) {
+    crate::kv::set_json(&format!("{METER}{repo}"), m);
+}
+
+/// Count a copy begun for `repo` against the day's, or say why it waits.
+fn count_copy(repo: &str) -> Result<(), String> {
+    let mut m = meter(repo);
+    let day = crate::clock::now_ns() / DAY_NS;
+    if m.day != day {
+        (m.day, m.copies) = (day, 0);
+    }
+    if m.copies >= COPIES_PER_DAY {
+        return Err(format!("{repo}'s site host has been begun {} copies today (UTC), the most a day takes; the site is copied tomorrow", m.copies));
+    }
+    m.copies += 1;
+    save_meter(repo, &m);
+    Ok(())
+}
+
+/// One charge, asked of the authority under the number after the last
+/// answered.
+async fn ask(repo: &str, bytes: u64) -> Result<(), Failed> {
+    let mut m = meter(repo);
+    m.asking = bytes;
+    save_meter(repo, &m);
+    let answer = crate::to_authority::charge_copy(repo, m.seq + 1, bytes).await;
+    let mut m = meter(repo);
+    match answer {
+        Ok(Ok(())) => {
+            m.seq += 1;
+            m.asking = 0;
+            m.prepaid = m.prepaid.saturating_add(bytes);
+            save_meter(repo, &m);
+            Ok(())
+        }
+        Ok(Err(e)) => {
+            m.asking = 0;
+            save_meter(repo, &m);
+            let e = format!("the copy waits for its owner to pay for it: {e}");
+            if let Some(mut h) = get(repo) {
+                h.error = Some(e.clone());
+                save(repo, &h);
+            }
+            Err(Failed::Unpaid(e))
+        }
+        Err(ic_git_types::side::Failure::NotDelivered(e)) => {
+            m.asking = 0;
+            save_meter(repo, &m);
+            Err(Failed::Call(format!("the authority was not asked to charge the copy ({e})")))
+        }
+        // It may have charged: asked again as it was, later.
+        Err(f) => Err(Failed::Call(format!("the authority's answer to the copy's charge was lost ({f})"))),
+    }
+}
+
+/// Have the repo's owner pay for `bytes` about to be sent to its host,
+/// before any is: the authority charges them (`AuthoritySide::
+/// charge_copy`), and its refusal stops the copy with nothing sent. Bytes
+/// charged before and not yet sent count first (`Meter::prepaid`).
+async fn pay(repo: &str, bytes: u64) -> Result<(), Failed> {
+    let asking = meter(repo).asking;
+    if asking > 0 {
+        ask(repo, asking).await?;
+    }
+    let mut need = bytes.saturating_sub(meter(repo).prepaid);
+    while need > 0 {
+        let piece = need.min(ic_git_types::git_side::MAX_COPY_CHARGE_BYTES);
+        ask(repo, piece).await?;
+        need -= piece;
+    }
+    Ok(())
+}
+
+/// `bytes` that were paid for have been sent.
+fn sent(repo: &str, bytes: u64) {
+    let mut m = meter(repo);
+    m.prepaid = m.prepaid.saturating_sub(bytes);
+    save_meter(repo, &m);
+}
+
+/// What a page costs to stage: its url and path, and its id and size.
+fn page_bytes(p: &Page) -> usize {
+    p.url.len() + p.path.len() + 64
+}
+
+/// A copy under way, between its steps: the commit and the hash of its
+/// pages, the blobs the host still lacks (id and size), and what it has
+/// sent. The pages themselves are not kept: the last step reads them
+/// again, and begins again if the site has changed meanwhile.
+struct Plan {
+    commit: String,
+    manifest: [u8; 32],
+    lacking: VecDeque<(ByteBuf, u64)>,
+    sent_blobs: u64,
+    sent_bytes: u64,
+    instructions: u64,
+}
+
 /// Copy the site to its host: what it lacks, then the pages and the
-/// commit. Nothing is sent when the host has this commit's pages already.
-/// A site that serves no commit (its last approval withdrawn, its
-/// threshold raised past its votes, its branch deleted: what `/site/`
-/// then answers is no page of it) has its host cleared, so the host does
-/// not go on serving a commit the site no longer does.
+/// commit, every step of it (`step`) one after another. Nothing is sent
+/// when the host has this commit's pages already. A site that serves no
+/// commit (its last approval withdrawn, its threshold raised past its
+/// votes, its branch deleted: what `/site/` then answers is no page of
+/// it) has its host cleared, so the host does not go on serving a commit
+/// the site no longer does.
 pub async fn sync<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
+    while step(repo, host).await? == Progress::More {}
+    Ok(())
+}
+
+/// One step of the repo's copy, its turn taken: each sends the site's
+/// domains if they are not the ones the host took last; the first finds
+/// what the host lacks (`begin`), each next one
+/// sends up to `COPY_STEP` bytes of blobs, paid for first (`send_some`),
+/// and the last stages the pages and names the commit (`finish`). A step
+/// that fails drops the copy's plan: tried again, it begins by asking the
+/// host what it lacks, which is no blob it was sent before.
+pub async fn step<H: Host>(repo: &str, host: &H) -> Result<Progress, Failed> {
     let _turn = Turn::take(repo).map_err(Failed::Call)?;
+    let start = instructions();
+    let plan = PLANS.with(|p| p.borrow_mut().remove(repo));
+    // At every step: a list changed while the copy waits its next turn
+    // asks for no turn of its own (the repo is in the queue already), and
+    // the commit and the pages, which the last step reads again, do not
+    // show it.
     send_domains(repo, host).await?;
-    copy(repo, host).await
+    let Some(mut plan) = plan else {
+        let Some(mut plan) = begin(repo, host).await? else { return Ok(Progress::Done) };
+        plan.instructions = instructions().saturating_sub(start);
+        PLANS.with(|p| p.borrow_mut().insert(repo.to_string(), plan));
+        return Ok(Progress::More);
+    };
+    if plan.lacking.is_empty() {
+        return finish(repo, host, plan, start).await;
+    }
+    send_some(repo, host, &mut plan).await?;
+    plan.instructions += instructions().saturating_sub(start);
+    PLANS.with(|p| p.borrow_mut().insert(repo.to_string(), plan));
+    Ok(Progress::More)
 }
 
 /// The site's domains, to its host, if they are not the ones it took
@@ -499,24 +902,27 @@ async fn send_domains<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
     }
 }
 
-/// The copy itself, its turn taken (`sync`).
-async fn copy<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
-    let refused = |e: String| {
-        if let Some(mut h) = get(repo) {
-            h.error = Some(e.clone());
-            save(repo, &h);
-        }
-        Failed::Refused(e)
-    };
-    let call = |e: String| Failed::Call(e);
+/// A failure the host's record keeps: an answer that refused the site.
+fn refused(repo: &str, e: String) -> Failed {
+    if let Some(mut h) = get(repo) {
+        h.error = Some(e.clone());
+        save(repo, &h);
+    }
+    Failed::Refused(e)
+}
+
+/// A copy's first step: what the host lacks of the site as it is served
+/// now. `None` when there is nothing to copy: the host has this commit's
+/// pages, or the site serves no commit and the host was cleared.
+async fn begin<H: Host>(repo: &str, host: &H) -> Result<Option<Plan>, Failed> {
     let (commit, pages) = match pages(repo) {
         Ok(Some(p)) => p,
         Ok(None) => {
-            let Some(h) = get(repo) else { return Ok(()) };
+            let Some(h) = get(repo) else { return Ok(None) };
             if h.commit.is_none() && h.manifest.as_deref() == Some(cleared().as_str()) && h.error.is_none() {
-                return Ok(());
+                return Ok(None);
             }
-            host.clear().await.map_err(call)?.map_err(&refused)?;
+            host.clear().await.map_err(Failed::Call)?.map_err(|e| refused(repo, e))?;
             if let Some(mut h) = get(repo) {
                 h.commit = None;
                 h.manifest = Some(cleared());
@@ -524,14 +930,19 @@ async fn copy<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
                 (h.sent_blobs, h.sent_bytes, h.instructions) = (0, 0, 0);
                 save(repo, &h);
             }
-            return Ok(());
+            return Ok(None);
         }
-        Err(e) => return Err(refused(e)),
+        Err(e) => return Err(refused(repo, e)),
     };
     let manifest = manifest_hash(&pages);
-    let Some(mut h) = get(repo) else { return Ok(()) };
+    let Some(mut h) = get(repo) else { return Ok(None) };
     if h.commit.as_deref() == Some(commit.as_str()) && h.manifest.as_deref() == Some(hex::encode(manifest).as_str()) && h.error.is_none() {
-        return Ok(());
+        return Ok(None);
+    }
+    if let Err(e) = count_copy(repo) {
+        h.error = Some(e.clone());
+        save(repo, &h);
+        return Err(Failed::Later(e));
     }
     // Until this copy ends the host's state is not known: one that
     // stops part way, or whose answer is lost, is not taken for cleared.
@@ -539,8 +950,6 @@ async fn copy<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
         h.manifest = None;
         save(repo, &h);
     }
-    let start = instructions();
-    // 1. What it lacks.
     let mut blobs: Vec<(ByteBuf, u64)> = Vec::new();
     let mut seen = BTreeSet::new();
     for p in &pages {
@@ -548,54 +957,91 @@ async fn copy<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
             blobs.push((p.oid.clone(), p.size));
         }
     }
-    let mut lacking = Vec::new();
+    let mut lacking = VecDeque::new();
     for ask in blobs.chunks(ASK) {
-        lacking.extend(host.missing(ask.to_vec()).await.map_err(call)?);
+        let lacks: BTreeSet<ByteBuf> = host.missing(ask.to_vec()).await.map_err(Failed::Call)?.into_iter().collect();
+        // Only what was asked about, at the size the site has it: the
+        // sizes are what the owner is charged by.
+        lacking.extend(ask.iter().filter(|(oid, _)| lacks.contains(oid)).cloned());
     }
-    // 2. Each blob it lacks, a chunk a call, inflated once.
-    let (mut sent_blobs, mut sent_bytes) = (0u64, 0u64);
-    for oid in &lacking {
+    Ok(Some(Plan { commit, manifest, lacking, sent_blobs: 0, sent_bytes: 0, instructions: 0 }))
+}
+
+/// A step of blobs: the next the host lacks, up to `COPY_STEP` bytes of
+/// them and one at least, paid for and then sent, a chunk a call, each
+/// inflated once.
+async fn send_some<H: Host>(repo: &str, host: &H, plan: &mut Plan) -> Result<(), Failed> {
+    let mut batch = Vec::new();
+    let mut bytes = 0u64;
+    while let Some((_, size)) = plan.lacking.front() {
+        if !batch.is_empty() && bytes.saturating_add(*size) > COPY_STEP {
+            break;
+        }
+        bytes = bytes.saturating_add(*size);
+        batch.extend(plan.lacking.pop_front());
+    }
+    pay(repo, bytes).await?;
+    for (oid, _) in &batch {
         let id = (oid.len() == 20).then(|| store::Oid::try_from(oid.as_slice()).ok()).flatten();
         let Some(o) = id.and_then(|id| store::get_object_stored(&id)) else {
-            return Err(refused(format!("blob {} is not in this canister's store", hex::encode(oid))));
+            return Err(refused(repo, format!("blob {} is not in this canister's store", hex::encode(oid))));
         };
         let body = o.content();
         for i in 0..chunk_count(body.len()) {
             let bytes = ByteBuf::from(body[chunk_span(body.len(), i)].to_vec());
+            let len = bytes.len() as u64;
             let put = Put { oid: oid.clone(), size: body.len() as u64, chunk: i as u32, bytes };
-            host.put(put).await.map_err(call)?.map_err(&refused)?;
+            host.put(put).await.map_err(Failed::Call)?.map_err(|e| refused(repo, e))?;
+            sent(repo, len);
         }
-        sent_blobs += 1;
-        sent_bytes += body.len() as u64;
+        plan.sent_blobs += 1;
+        plan.sent_bytes += body.len() as u64;
     }
-    // 3. The pages, in batches.
+    Ok(())
+}
+
+/// A copy's last step: the pages, paid for and staged in batches, and
+/// the commit. The site is read again; one that is no longer the commit
+/// the plan was made for has its copy begun again.
+async fn finish<H: Host>(repo: &str, host: &H, plan: Plan, start: u64) -> Result<Progress, Failed> {
+    let call = Failed::Call;
+    let (commit, pages) = match pages(repo) {
+        Ok(Some(p)) => p,
+        _ => return Ok(Progress::More),
+    };
+    let manifest = manifest_hash(&pages);
+    if commit != plan.commit || manifest != plan.manifest {
+        return Ok(Progress::More);
+    }
+    pay(repo, pages.iter().map(|p| page_bytes(p) as u64).sum()).await?;
     let mut batch: Vec<Page> = Vec::new();
     let mut bytes = 0;
     let mut first = true;
     for p in pages.iter().cloned() {
-        let size = p.url.len() + p.path.len() + 64;
+        let size = page_bytes(&p);
         if !batch.is_empty() && bytes + size > STAGE_BYTES {
-            host.stage(Stage { reset: first, pages: std::mem::take(&mut batch) }).await.map_err(call)?.map_err(&refused)?;
+            host.stage(Stage { reset: first, pages: std::mem::take(&mut batch) }).await.map_err(call)?.map_err(|e| refused(repo, e))?;
+            sent(repo, bytes as u64);
             first = false;
             bytes = 0;
         }
         bytes += size;
         batch.push(p);
     }
-    host.stage(Stage { reset: first, pages: batch }).await.map_err(call)?.map_err(&refused)?;
-    // 4. The commit.
+    host.stage(Stage { reset: first, pages: batch }).await.map_err(call)?.map_err(|e| refused(repo, e))?;
+    sent(repo, bytes as u64);
     let c = Commit { repo: repo.to_string(), commit: commit.clone(), pages: pages.len() as u32, manifest: ByteBuf::from(manifest.to_vec()) };
-    host.commit(c).await.map_err(call)?.map_err(&refused)?;
+    host.commit(c).await.map_err(call)?.map_err(|e| refused(repo, e))?;
     if let Some(mut h) = get(repo) {
         h.commit = Some(commit);
         h.manifest = Some(hex::encode(manifest));
         h.error = None;
-        h.sent_blobs = sent_blobs;
-        h.sent_bytes = sent_bytes;
-        h.instructions = instructions().saturating_sub(start);
+        h.sent_blobs = plan.sent_blobs;
+        h.sent_bytes = plan.sent_bytes;
+        h.instructions = plan.instructions.saturating_add(instructions().saturating_sub(start));
         save(repo, &h);
     }
-    Ok(())
+    Ok(Progress::Done)
 }
 
 /// The instructions this call context has spent, across its awaits.
@@ -638,11 +1084,74 @@ mod tests {
     use futures::executor::block_on;
     use std::cell::RefCell;
 
+    /// The authority, as far as a copy asks it: every charge it took
+    /// (repo, number, bytes), and one it refuses or loses the answer of
+    /// when told to. Stands in for the installed one on this thread.
+    #[derive(Default)]
+    struct Till {
+        charges: RefCell<Vec<(String, u64, u64)>>,
+        refuse: Cell<bool>,
+        lose: Cell<bool>,
+        returned: RefCell<Vec<(String, u64)>>,
+        away: Cell<bool>,
+    }
+
+    impl Till {
+        fn open() -> std::rc::Rc<Till> {
+            let till = std::rc::Rc::new(Till::default());
+            crate::to_authority::set_test_side(Some(till.clone()));
+            till
+        }
+
+        /// The bytes charged for `repo` in all, a charge asked twice
+        /// under one number counted once, as the authority counts it.
+        fn charged(&self, repo: &str) -> u64 {
+            let mut seen = BTreeSet::new();
+            self.charges.borrow().iter().filter(|(r, seq, _)| r == repo && seen.insert(*seq)).map(|(_, _, b)| b).sum()
+        }
+    }
+
+    impl ic_git_types::authority_side::AuthoritySide for Till {
+        fn charge_copy<'a>(&'a self, repo: &'a str, seq: u64, bytes: u64) -> ic_git_types::side::Fut<'a, ic_git_types::side::Reply<Result<(), String>>> {
+            use ic_git_types::side::{ready, Failure};
+            if self.refuse.get() {
+                return ready(Ok(Err("insufficient balance".into())));
+            }
+            self.charges.borrow_mut().push((repo.to_string(), seq, bytes));
+            if self.lose.replace(false) {
+                return ready(Err(Failure::Lost("timed out".into())));
+            }
+            ready(Ok(Ok(())))
+        }
+        fn site_host_returned<'a>(&'a self, repo: &'a str, cycles: u64) -> ic_git_types::side::Fut<'a, ic_git_types::side::Reply<u64>> {
+            use ic_git_types::side::{ready, Failure};
+            if self.away.get() {
+                return ready(Err(Failure::NotDelivered("the authority is stopped".into())));
+            }
+            self.returned.borrow_mut().push((repo.to_string(), cycles));
+            ready(Ok(cycles))
+        }
+        fn charge_push<'a>(&'a self, _: &'a str, _: ic_git_types::authority_side::PushCharge) -> ic_git_types::side::Fut<'a, ic_git_types::side::Reply<Result<(), String>>> {
+            ic_git_types::side::ready(Ok(Ok(())))
+        }
+        fn submit_job<'a>(&'a self, _: u64, _: &'a str, _: &'a str, _: ic_git_types::deploy::Job) -> ic_git_types::side::Fut<'a, ic_git_types::side::Reply<Result<(), String>>> {
+            ic_git_types::side::ready(Ok(Ok(())))
+        }
+        fn notify<'a>(&'a self, _: u64, _: ic_git_types::authority_side::Event) -> ic_git_types::side::Fut<'a, ic_git_types::side::Reply<()>> {
+            ic_git_types::side::ready(Ok(()))
+        }
+        fn publish_git_record<'a>(&'a self, _: &'a str, _: &'a str) -> ic_git_types::side::Fut<'a, ic_git_types::side::Reply<Result<ic_git_types::authority_side::Published, String>>> {
+            ic_git_types::side::ready(Ok(Err("none".into())))
+        }
+    }
+
     /// The site host module itself, called in this thread: what it was
-    /// asked, by method.
+    /// asked, by method. `fail_puts`: the next so many puts do not go
+    /// through.
     #[derive(Default)]
     struct Local {
         asked: RefCell<Vec<&'static str>>,
+        fail_puts: Cell<u32>,
     }
 
     impl Host for Local {
@@ -651,6 +1160,10 @@ mod tests {
             Box::pin(async move { Ok(site_canister::missing_of(blobs)) })
         }
         fn put<'a>(&'a self, p: Put) -> Fut<'a, Result<bool, String>> {
+            if self.fail_puts.get() > 0 {
+                self.fail_puts.set(self.fail_puts.get() - 1);
+                return Box::pin(async { Err("the host did not answer".to_string()) });
+            }
             self.asked.borrow_mut().push("put");
             Box::pin(async move { Ok(site_canister::store::put(p)) })
         }
@@ -705,6 +1218,7 @@ mod tests {
 
     #[test]
     fn a_site_is_copied_and_then_only_what_changed() {
+        let _till = Till::open();
         store::create_repo("web").unwrap();
         crate::mirror::ungated_for_tests("web");
         crate::site::set_config("web", "dist".into()).unwrap();
@@ -751,6 +1265,7 @@ mod tests {
     /// nothing is sent; approved again, it is copied again.
     #[test]
     fn a_host_serves_nothing_once_the_site_serves_no_commit() {
+        let _till = Till::open();
         store::create_repo("gov").unwrap();
         crate::site::set_config("gov", "dist".into()).unwrap();
         let c1 = site("gov", b"app");
@@ -800,6 +1315,7 @@ mod tests {
 
     #[test]
     fn a_refusal_is_on_record() {
+        let _till = Till::open();
         store::create_repo("bad").unwrap();
         crate::mirror::ungated_for_tests("bad");
         crate::site::set_config("bad", String::new()).unwrap();
@@ -820,6 +1336,7 @@ mod tests {
     /// refuses does not keep them from it.
     #[test]
     fn its_domains_go_to_the_host() {
+        let _till = Till::open();
         store::create_repo("dom").unwrap();
         crate::mirror::ungated_for_tests("dom");
         crate::site::set_config("dom", "dist".into()).unwrap();
@@ -842,5 +1359,273 @@ mod tests {
         assert_eq!(*host.asked.borrow(), ["set_domains"], "the list, and no copy");
         let file = site_canister::serve::http_request("/.well-known/ic-domains", "GET", None);
         assert_eq!(file.body, b"app.example\nwww.app.example\n");
+
+        // A list that changes between a copy's steps goes with the next.
+        site("dom", b"app, again");
+        assert!(block_on(step("dom", &host)).unwrap() == Progress::More);
+        crate::site::set_domains("dom", vec!["app.example".into()], vec!["app.example".into()]).unwrap();
+        block_on(sync("dom", &host)).unwrap();
+        assert_eq!(get_host("dom").domains, Some(vec!["app.example".to_string()]));
+        let file = site_canister::serve::http_request("/.well-known/ic-domains", "GET", None);
+        assert_eq!(file.body, b"app.example\n");
+    }
+
+    /// A site of `n` files of `size` bytes each under dist/, each file's
+    /// bytes its own (`seed`), and the commit.
+    fn big_site(repo: &str, n: u8, size: usize, seed: u8) -> store::Oid {
+        let names: Vec<String> = (0..n).map(|i| format!("f{i:02}.bin")).collect();
+        let blobs: Vec<store::Oid> = (0..n)
+            .map(|i| {
+                let mut b = vec![0u8; size];
+                (b[0], b[1]) = (seed, i);
+                store::put_object(ObjectType::Blob, &b)
+            })
+            .collect();
+        let entries: Vec<(&str, &str, &store::Oid)> = names.iter().zip(&blobs).map(|(n, b)| ("100644", n.as_str(), b)).collect();
+        let dist = tree(&entries);
+        commit(repo, &tree(&[("40000", "dist", &dist)]))
+    }
+
+    fn hosted(repo: &str, canister: Principal) {
+        store::create_repo(repo).unwrap();
+        crate::mirror::ungated_for_tests(repo);
+        crate::site::set_config(repo, "dist".into()).unwrap();
+        record_for_tests(repo, canister);
+    }
+
+    /// The audit's medium: a branch moved back and forth between two
+    /// large trees has the whole other tree sent each time, since the
+    /// host keeps only the commit it serves. Every byte sent is charged
+    /// to the owner before it goes: the blobs the host lacks and the
+    /// pages staged. An owner who does not pay is sent nothing.
+    #[test]
+    fn a_copy_is_paid_for_by_the_byte_before_it_is_sent() {
+        let till = Till::open();
+        hosted("flip", Principal::anonymous());
+        const MIB: usize = 1 << 20;
+        let host = Local::default();
+        let staged = |repo: &str| pages(repo).unwrap().unwrap().1.iter().map(|p| page_bytes(p) as u64).sum::<u64>();
+        let mut charged = 0;
+        for round in 0..4u8 {
+            // A push of a few bytes moves the branch to the other tree.
+            big_site("flip", 3, MIB, round % 2);
+            block_on(sync("flip", &host)).unwrap();
+            let h = get_host("flip");
+            assert_eq!((h.sent_blobs, h.sent_bytes), (3, 3 * MIB as u64), "round {round}: the whole tree again");
+            let now = till.charged("flip");
+            assert_eq!(now - charged, h.sent_bytes + staged("flip"), "round {round}: each byte sent was charged");
+            charged = now;
+            assert_eq!(meter("flip").prepaid, 0, "and nothing charged was left unsent");
+        }
+        assert!(charged > 12 * MIB as u64, "four moves of the branch sent 12 MiB, at the owner's cost");
+
+        // The owner's balance is spent: the next move sends nothing.
+        till.refuse.set(true);
+        big_site("flip", 3, MIB, 7);
+        host.asked.borrow_mut().clear();
+        let e = block_on(sync("flip", &host)).unwrap_err();
+        assert!(matches!(&e, Failed::Unpaid(m) if m.contains("insufficient balance")), "{e:?}");
+        assert!(!host.asked.borrow().contains(&"put"), "{:?}", host.asked.borrow());
+        assert!(get_host("flip").error.unwrap().contains("waits for its owner to pay"));
+        assert_eq!(till.charged("flip"), charged);
+        // Paid again, it is copied.
+        till.refuse.set(false);
+        block_on(sync("flip", &host)).unwrap();
+        assert_eq!(get_host("flip").error, None);
+        assert_eq!(till.charged("flip") - charged, 3 * MIB as u64 + staged("flip"));
+    }
+
+    /// A copy that stops between its charge and its sends, or whose
+    /// charge's answer is lost, is not charged twice: tried again, the
+    /// bytes charged and not sent count first, the host is asked what it
+    /// lacks (no blob it was sent before), and a charge asked again goes
+    /// under its number, which the authority takes once.
+    #[test]
+    fn a_copy_tried_again_is_not_charged_twice() {
+        let till = Till::open();
+        hosted("again", Principal::anonymous());
+        const MIB: usize = 1 << 20;
+        big_site("again", 4, MIB, 1);
+        let host = Local::default();
+        // The second blob's put does not go through.
+        host.fail_puts.set(1);
+        let mut failures = 0;
+        let staged = pages("again").unwrap().unwrap().1.iter().map(|p| page_bytes(p) as u64).sum::<u64>();
+        // The charge of the pages loses its answer once, too.
+        loop {
+            match block_on(sync("again", &host)) {
+                Ok(()) => break,
+                Err(Failed::Call(_)) => failures += 1,
+                Err(e) => panic!("{e:?}"),
+            }
+            if failures == 1 {
+                till.lose.set(true);
+            }
+            assert!(failures < 5);
+        }
+        assert_eq!(failures, 2, "the put, then the lost answer");
+        assert_eq!(get_host("again").error, None);
+        assert_eq!(till.charged("again"), 4 * MIB as u64 + staged, "each byte once");
+        let puts = host.asked.borrow().iter().filter(|m| **m == "put").count();
+        assert_eq!(puts, 4, "and each blob sent once");
+        assert_eq!(meter("again").prepaid, 0);
+    }
+
+    /// A site host that takes every put and remembers what it holds, one
+    /// of several by canister: for the worker's turns.
+    struct Fake {
+        id: Principal,
+        held: std::rc::Rc<RefCell<BTreeSet<(Principal, ByteBuf)>>>,
+        log: std::rc::Rc<RefCell<Vec<(Principal, &'static str)>>>,
+    }
+
+    impl Host for Fake {
+        fn missing<'a>(&'a self, blobs: Vec<(ByteBuf, u64)>) -> Fut<'a, Vec<ByteBuf>> {
+            let held = self.held.borrow();
+            let lacks = blobs.into_iter().map(|(o, _)| o).filter(|o| !held.contains(&(self.id, o.clone()))).collect();
+            Box::pin(async move { Ok(lacks) })
+        }
+        fn put<'a>(&'a self, p: Put) -> Fut<'a, Result<bool, String>> {
+            self.log.borrow_mut().push((self.id, "put"));
+            self.held.borrow_mut().insert((self.id, p.oid));
+            Box::pin(async { Ok(Ok(true)) })
+        }
+        fn stage<'a>(&'a self, _: Stage) -> Fut<'a, Result<u32, String>> {
+            Box::pin(async { Ok(Ok(0)) })
+        }
+        fn commit<'a>(&'a self, _: Commit) -> Fut<'a, Result<bool, String>> {
+            self.log.borrow_mut().push((self.id, "commit"));
+            Box::pin(async { Ok(Ok(true)) })
+        }
+        fn clear<'a>(&'a self) -> Fut<'a, Result<(), String>> {
+            Box::pin(async { Ok(Ok(())) })
+        }
+        fn set_domains<'a>(&'a self, _: Vec<String>) -> Fut<'a, Result<(), String>> {
+            Box::pin(async { Ok(Ok(())) })
+        }
+    }
+
+    /// The worker gives each repo due one step in turn: a small site's
+    /// copy, due behind a large one's, is done while the large one is
+    /// still being sent, having waited one step at a time. Until
+    /// 2026-12-22 it waited for the whole of it.
+    #[test]
+    fn a_large_copy_does_not_hold_up_another_sites() {
+        let _till = Till::open();
+        let (big, small) = (Principal::from_slice(&[1; 10]), Principal::from_slice(&[2; 10]));
+        hosted("rr-big", big);
+        hosted("rr-small", small);
+        // 40 MiB in 5 MiB files: three steps of blobs, `COPY_STEP` each.
+        big_site("rr-big", 8, 5 << 20, 1);
+        site("rr-small", b"app");
+        let held = std::rc::Rc::new(RefCell::new(BTreeSet::new()));
+        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let host_of = |id: Principal| Fake { id, held: held.clone(), log: log.clone() };
+        enqueue("rr-big");
+        enqueue("rr-small");
+        let mut turns = Vec::new();
+        while let Some((repo, result)) = block_on(turn(host_of)) {
+            turns.push((repo, result.unwrap()));
+            assert!(turns.len() < 20);
+        }
+        let order: Vec<&str> = turns.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(order, ["rr-big", "rr-small", "rr-big", "rr-small", "rr-big", "rr-small", "rr-big", "rr-big"], "{turns:?}");
+        assert_eq!(turns[5], ("rr-small".to_string(), Progress::Done));
+        assert_eq!(turns[7], ("rr-big".to_string(), Progress::Done));
+        // The small site was committed with two of the large one's
+        // eight files still to send: it waited two of its steps.
+        let log = log.borrow();
+        let done = log.iter().position(|e| *e == (small, "commit")).unwrap();
+        let sent_before = log[..done].iter().filter(|e| **e == (big, "put")).count();
+        let chunks = chunk_count(5 << 20);
+        assert_eq!(sent_before, 6 * chunks, "two steps of the large copy, {COPY_STEP} bytes each");
+        assert_eq!(log.iter().filter(|e| **e == (big, "put")).count(), 8 * chunks);
+        assert_eq!(get_host("rr-big").sent_blobs, 8);
+    }
+
+    /// A repo's host is begun so many copies a day: one past it waits,
+    /// its record says why, and the day after it is copied.
+    #[test]
+    fn a_host_is_begun_so_many_copies_a_day() {
+        let _till = Till::open();
+        hosted("often", Principal::anonymous());
+        crate::clock::set_test_now(500 * DAY_NS);
+        let host = Local::default();
+        for i in 0..COPIES_PER_DAY {
+            site("often", format!("v{i}").as_bytes());
+            block_on(sync("often", &host)).unwrap();
+        }
+        let last = site("often", b"one more");
+        let e = block_on(sync("often", &host)).unwrap_err();
+        assert!(matches!(&e, Failed::Later(m) if m.contains("the most a day takes")), "{e:?}");
+        assert!(get_host("often").error.unwrap().contains("copied tomorrow"));
+        assert_ne!(get_host("often").commit, Some(store::oid_hex(&last)));
+        crate::clock::set_test_now(501 * DAY_NS);
+        block_on(sync("often", &host)).unwrap();
+        assert_eq!(get_host("often").commit, Some(store::oid_hex(&last)));
+    }
+
+    /// A failed copy is tried again after a minute, then two, doubling,
+    /// and never more than an hour apart; a host the IC shows with no
+    /// module has its record say so, so that the next try installs it and
+    /// sends the site whole.
+    #[test]
+    fn a_failed_copy_backs_off_and_an_empty_host_is_installed_again() {
+        let delays: Vec<u64> = (1..=9).map(backoff).collect();
+        assert_eq!(delays, [60, 120, 240, 480, 960, 1920, 3600, 3600, 3600]);
+        assert_eq!(backoff(0), 60);
+        assert_eq!(backoff(u32::MAX), 3600);
+
+        record_for_tests("dry", Principal::anonymous());
+        let mut h = get_host("dry");
+        (h.module, h.commit, h.manifest, h.domains) = ("abc".into(), Some("c".into()), Some("m".into()), Some(vec!["a.example".into()]));
+        save("dry", &h);
+        emptied("dry");
+        let h = get_host("dry");
+        assert_eq!((h.module.as_str(), h.commit, h.manifest, h.domains), ("", None, None, None));
+        assert!(h.error.unwrap().contains("installed again"));
+    }
+
+    /// What a host sent back stays owed to its repo until the authority
+    /// has taken it, and is handed over once: a call that does not go
+    /// through leaves it owed, to be made again.
+    #[test]
+    fn what_a_host_returned_is_owed_until_the_authority_takes_it() {
+        let till = Till::open();
+        owe("back", 900);
+        owe("back", 100);
+        till.away.set(true);
+        assert_eq!(block_on(settle("back")), 0);
+        assert_eq!(owed("back"), 1_000, "still owed");
+        till.away.set(false);
+        block_on(settle_all());
+        assert_eq!(owed("back"), 0);
+        assert_eq!(block_on(settle("back")), 0, "once");
+        assert_eq!(*till.returned.borrow(), [("back".to_string(), 1_000)]);
+        // A repo with no host has what is owed settled by a turn-off.
+        owe("back", 5);
+        assert_eq!(block_on(turn_off("back")), Ok(5));
+    }
+
+    /// The authority asks about a page of repos at most, and is answered
+    /// for the ones with a host, each once.
+    #[test]
+    fn hosts_are_read_a_page_at_a_time() {
+        let page = ic_git_types::git_side::SITE_HOST_PAGE;
+        let mut asked = vec!["no-host".to_string()];
+        for i in 0..page + 5 {
+            let repo = format!("page-{i:03}");
+            record_for_tests(&repo, Principal::from_slice(&[i as u8; 10]));
+            asked.push(repo.clone());
+            asked.push(repo);
+        }
+        let answered = block_on(read_page(asked));
+        assert!(answered.len() <= page && answered.len() >= page / 2 - 1, "{}", answered.len());
+        let mut repos: Vec<&String> = answered.iter().map(|h| &h.repo).collect();
+        repos.dedup();
+        assert_eq!(repos.len(), answered.len(), "each once");
+        assert!(answered.iter().all(|h| h.repo != "no-host" && get(&h.repo).unwrap().canister == h.canister));
+        let all = block_on(read(list().into_iter().map(|(r, h)| (r, h.canister)).collect()));
+        assert_eq!(all.len(), page + 5, "the whole list is every host");
     }
 }

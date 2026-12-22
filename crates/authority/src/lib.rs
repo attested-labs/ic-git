@@ -36,6 +36,7 @@ pub mod refill;
 // The wire shapes the EVM and SOL RPC canisters share (sol.rs reads them
 // here), from the EVM signer's crate.
 pub use ic_evm_signer::rpc_common;
+pub mod site_hosts;
 pub mod sol;
 pub mod tenancy;
 pub mod to_git;

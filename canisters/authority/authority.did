@@ -130,7 +130,29 @@ type Funding = record {
   // the last tick that could not send: the git canister did not say what
   // it holds, or the deposit failed; the pool kept what it had
   last_failure : opt TopUpFailure;
+  // the last tick of the site hosts' top-up that ignored something the
+  // git canister answered (a repo or a canister not on this canister's
+  // record, a repo twice) or could not top a host up
+  site_hosts_failure : opt TopUpFailure;
 };
+// What this canister has on record of a repo's site host
+// (docs/TENANCY.md, "Site hosts"): the canister it tops up; what the
+// owner has paid in for it (its creation, its top-ups) and not had back,
+// which is the most a turn-off credits; whether it was adopted from the
+// git side's list, having been made before the record was kept; when the
+// IC last showed the git canister as its one controller; its top-ups.
+type HostRecord = record {
+  canister : opt principal;
+  paid : nat64;
+  adopted : bool;
+  confirmed_ns : nat64;
+  top_up_day : nat64;
+  top_ups_that_day : nat32;
+  last_top_up_ns : nat64;
+  topped_up : nat64;
+};
+type SiteHostReturned = record { repo : text };
+type ChargeCopy = record { repo : text; seq : nat64; bytes : nat64 };
 type Stranded = record { who : principal; amount : nat64; error : text; at_ns : nat64 };
 type PendingCyclesDeposit = record {
   id : nat64;
@@ -526,6 +548,11 @@ service : {
   // the record of the site host module it carries, ic-git#site-host,
   // which it asks for after its own
   publish_site_host_record : (PublishGitRecord) -> (ResultPublished);
+  // cycles a site host of the repo held, with the call: the owner is
+  // credited what arrives, up to what the record says they paid in
+  site_host_returned : (SiteHostReturned) -> (nat64);
+  // the repo's owner pays for the bytes about to be sent to its site host
+  charge_copy : (ChargeCopy) -> (Result);
   // its cycles: the rent timer funds it from what tenants paid for
   // git-side work, above the floor in Pricing; operators may send more
   get_git_funding : () -> (Funding) query;
@@ -640,6 +667,7 @@ service : {
   // creation and first cycles, and the answer names it; off, its cycles
   // come back to the owner's balance
   set_site_host : (text, bool) -> (ResultOptPrincipal);
+  get_site_host_record : (text) -> (opt HostRecord) query;
   // what the replicas compare of a DNS lookup's answer, the proof that a
   // repo may hold a domain (docs/TENANCY.md, "Custom domains")
   dns_transform : (DnsTransformArgs) -> (DnsAnswer) query;

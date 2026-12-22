@@ -95,6 +95,15 @@ impl<T: Transport> AuthoritySide for Authority<T> {
         Box::pin(send(&self.transport, wire::PublishSiteHostRecord { commit: commit_hex.into(), module_sha256: module_sha256_hex.into() }))
     }
 
+    /// With the cycles attached: the authority counts what it takes.
+    fn site_host_returned<'a>(&'a self, repo: &'a str, cycles: u64) -> Fut<'a, Reply<u64>> {
+        Box::pin(wire::send_paid(&self.transport, wire::SiteHostReturned { repo: repo.into() }, cycles))
+    }
+
+    fn charge_copy<'a>(&'a self, repo: &'a str, seq: u64, bytes: u64) -> Fut<'a, Reply<Result<(), String>>> {
+        Box::pin(send(&self.transport, wire::ChargeCopy { repo: repo.into(), seq, bytes }))
+    }
+
     fn publish_git_record<'a>(&'a self, commit_hex: &'a str, module_sha256_hex: &'a str) -> Fut<'a, Reply<Result<Published, String>>> {
         Box::pin(send(
             &self.transport,

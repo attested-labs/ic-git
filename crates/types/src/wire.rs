@@ -66,6 +66,13 @@ pub trait Transport {
         let _ = cycles;
         self.call(method, arg)
     }
+
+    /// `call_paid`, and how many of the cycles the callee kept: what the
+    /// system did not refund with the answer. A transport that cannot
+    /// tell counts them all kept.
+    fn call_paid_kept<'a>(&'a self, method: &'static str, arg: Vec<u8>, cycles: u64) -> Fut<'a, Reply<(Vec<u8>, u64)>> {
+        Box::pin(async move { Ok((self.call_paid(method, arg, cycles).await?, cycles)) })
+    }
 }
 
 /// Send `message` over `transport` and decode its reply.
@@ -82,6 +89,15 @@ pub async fn send_paid<T: Transport + ?Sized, M: Message>(transport: &T, message
         .map_err(|e| Failure::NotDelivered(format!("{} not encodable: {e}", M::METHOD)))?;
     let reply = transport.call_paid(M::METHOD, arg, cycles).await?;
     candid::decode_one::<M::Reply>(&reply).map_err(|e| Failure::Lost(format!("{}'s reply undecodable: {e}", M::METHOD)))
+}
+
+/// `send_paid`, with what the callee kept of the cycles.
+pub async fn send_paid_kept<T: Transport + ?Sized, M: Message>(transport: &T, message: M, cycles: u64) -> Reply<crate::git_side::Paid<M::Reply>> {
+    let arg = candid::encode_one(&message)
+        .map_err(|e| Failure::NotDelivered(format!("{} not encodable: {e}", M::METHOD)))?;
+    let (reply, kept) = transport.call_paid_kept(M::METHOD, arg, cycles).await?;
+    let answer = candid::decode_one::<M::Reply>(&reply).map_err(|e| Failure::Lost(format!("{}'s reply undecodable: {e}", M::METHOD)))?;
+    Ok(crate::git_side::Paid { answer, kept })
 }
 
 /// A body in pieces of at most `MAX_CHUNK` bytes: never none, so the last
@@ -160,6 +176,8 @@ messages! {
     SetSiteHost = "set_site_host" -> Result<crate::git_side::SiteHostChange, String> { repo: String, on: bool, cycles: u64 }
     /// `GitSide::site_hosts` (2026-12).
     SiteHosts = "site_hosts" -> Vec<crate::git_side::SiteHostOf> {}
+    /// `GitSide::site_host_cycles` (2026-12-22).
+    SiteHostCycles = "site_host_cycles" -> Vec<crate::git_side::SiteHostOf> { repos: Vec<String> }
 }
 
 // What the git canister sends the authority (AuthoritySide).
@@ -187,6 +205,11 @@ messages! {
     PublishGitRecord = "publish_git_record" -> Result<Published, String> { commit: String, module_sha256: String }
     /// `AuthoritySide::publish_site_host_record` (2026-12).
     PublishSiteHostRecord = "publish_site_host_record" -> Result<Published, String> { commit: String, module_sha256: String }
+    /// `AuthoritySide::site_host_returned` (2026-12-22), with the cycles
+    /// attached: the authority counts what it takes of them.
+    SiteHostReturned = "site_host_returned" -> u64 { repo: String }
+    /// `AuthoritySide::charge_copy` (2026-12-22).
+    ChargeCopy = "charge_copy" -> Result<(), String> { repo: String, seq: u64, bytes: u64 }
 }
 
 #[cfg(test)]

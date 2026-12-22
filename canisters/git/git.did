@@ -104,6 +104,7 @@ type ResultSiteHostChange = variant { Ok : SiteHostChange; Err : text };
 type SiteHosts = record {};
 // cycles: as canister_status tells the controller; null if not read
 type SiteHostOf = record { repo : text; canister : principal; cycles : opt nat };
+type SiteHostCycles = record { repos : vec text };
 
 // The move to the git canister (docs/CANISTER_SPLIT.md, step 13): every
 // git-side record, in a fixed order, a page at a time, and the digest
@@ -245,6 +246,7 @@ service : (InitArg) -> {
   set_site_domains : (SetSiteDomains) -> (Result);
   set_site_host : (SetSiteHost) -> (ResultSiteHostChange);
   site_hosts : (SiteHosts) -> (vec SiteHostOf);
+  site_host_cycles : (SiteHostCycles) -> (vec SiteHostOf);
   check_new_repo : (CheckNewRepo) -> (ResultText);
   create_repo : (CreateRepo) -> (Result);
   has_commit : (HasCommit) -> (bool);

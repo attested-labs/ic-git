@@ -293,14 +293,15 @@ pub fn describe(method: &str, arg: &[u8]) -> Option<Result<String, Icrc21Error>>
                     "Serve the website of \"{repo}\" from a canister of its own as well, at an origin \
                      no other site shares, which this canister's git side creates and alone controls. \
                      Its creation and its first cycles, {} trillion, are charged to the owner's ic-git \
-                     balance, and its top-ups after.",
+                     balance, and after that its top-ups and each byte of the site copied to it, at the \
+                     price of a byte pushed.",
                     ic_git_types::git_side::SITE_HOST_CYCLES as f64 / 1e12
                 )
             } else {
                 format!(
                     "Delete the canister that serves the website of \"{repo}\" at an origin of its own; \
-                     the cycles it holds go back to the owner's ic-git balance. The site is still served \
-                     at /site/{repo}/."
+                     the cycles it holds go back to the owner's ic-git balance, up to what the owner paid \
+                     for it. The site is still served at /site/{repo}/."
                 )
             }
         }),
