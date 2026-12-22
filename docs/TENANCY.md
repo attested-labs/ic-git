@@ -1399,7 +1399,12 @@ wallet names that wallet's origin beside `'self'`, for example
 `frame-ancestors 'self' https://app.safe.global`, and no more.
 `Strict-Transport-Security` matters most at a custom domain, where a
 first request may be made in the clear. Add `includeSubDomains` only if
-every name under the domain is served over HTTPS. A fuller
+every name under the domain is served over HTTPS. A gateway may send a
+`Strict-Transport-Security` of its own in place of the site's: the local
+verifying gateway does (`max-age=31536000; includeSubDomains`, dfx
+0.31), at the raw host too, so the site's value is what a reader of the
+canister's own answer sees, and what the IC's boundary nodes send at a
+custom domain is theirs to say. A fuller
 `Content-Security-Policy` (`default-src`, `connect-src` for the RPC and
 API hosts the app calls) is the app's own to write, in the same header.
 

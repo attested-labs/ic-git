@@ -1166,7 +1166,13 @@ host_serves "$LARGE_TIP2" || true
 expect "  ...is copied to the host, only what changed" "$(host_field commit) $(host_field error) $(host_field sent_blobs)" "^$LARGE_TIP2 null 2\$"
 expect "  ...which serves it" "$(fetched "$SHL/") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
 expect "  ...with the site's own headers, certified" "$(hdr content-security-policy) | $(hdr x-frame-options)" "^default-src 'self' \\| DENY\$"
-expect "  ...Strict-Transport-Security among them, and nosniff still" "$(hdr strict-transport-security) | $(hdr x-content-type-options)" '^max-age=600 \| nosniff$'
+# Strict-Transport-Security is asked of the canister itself: the local
+# gateway sends one of its own in place of the site's at both of the
+# host's addresses (dfx 0.31: max-age=31536000; includeSubDomains).
+OWN=$(flat "$(at_sh "$TEN" http_request '(record { method = "GET"; url = "/"; headers = vec {}; body = blob "" })' --query)")
+expect "  ...Strict-Transport-Security among them" "$OWN" '[Ss]trict-[Tt]ransport-[Ss]ecurity"; "max-age=600"'
+expect "  ...and nosniff still" "$OWN" '[Xx]-[Cc]ontent-[Tt]ype-[Oo]ptions"; "nosniff"'
+expect "  ...where the gateway sends its own in its place" "$(hdr strict-transport-security)" '^max-age=[0-9]+'
 expect "  ...and not the _headers file itself" "$(fetched "$SHL/_headers") $(hdr x-ic-git-path)" '^200 [0-9]+ 200.html$'
 expect "  ...the script it already held, whole" "$(fetched "$SHL/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
 HCYC=$(at_sh "$TEN" status --query | tr -d '_' | sed -n 's/.*cycles = \([0-9]*\).*/\1/p')
