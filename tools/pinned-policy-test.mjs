@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // What a page built with tools/pin-site.mjs can load under the extensions'
 // pinned policy, measured in real browsers (docs/EXTENSION.md,
-// "Measurements", 20 and 21), and what pin-site.mjs writes.
+// "Measurements", 20, 21 and 25), and what pin-site.mjs writes.
 //
 //   node tools/pinned-policy-test.mjs                    # pin-site.mjs's output only
 //   node tools/pinned-policy-test.mjs --chrome <binary> [--firefox <binary>]
@@ -81,6 +81,15 @@ ${how}
 await new Promise((r) => setTimeout(r, 200));
 fetch('/report?case=${c}&what=' + (getComputedStyle(document.body).backgroundColor === 'rgb(1, 2, 3)' ? 'applied' : 'not-applied'));`;
 
+// A form the page's code adds and sends, to its own origin or to another
+// (the same server under its other name), and what the policy says of it.
+const sendForm = (c, other) => `document.addEventListener('securitypolicyviolation', (e) => fetch('/report?case=${c}&what=refused-' + e.effectiveDirective));
+const f = document.createElement('form'); f.method = 'post';
+f.action = ${other ? "'http://localhost:' + location.port + " : ''}'/report?case=${c}&what=form-sent';
+document.body.append(f);
+// After the entry's own report has left: a navigation ends a request not yet sent.
+setTimeout(() => f.submit(), 400);`;
+
 const cases = {
   A: { note: 'import() with no import map', files: { 'lazy.js': mod('A', 'lazy') }, map: false, pinned: ['lazy.js'], entry: tryImport('A', '/A/lazy.js'), expect: 'entry import-failed' },
   B: { note: 'import(), its integrity in the import map and pinned', files: { 'lazy.js': mod('B', 'lazy') }, map: ['lazy.js'], pinned: ['lazy.js'], entry: tryImport('B', '/B/lazy.js'), expect: 'entry lazy' },
@@ -98,7 +107,15 @@ const cases = {
   N: { note: "pin-site's hook: such a script, in the map, served tampered", hook: true, files: { 'chunk.js': mod('N', 'chunk') }, served: { 'chunk.js': mod('N', 'tampered') }, map: ['chunk.js'], pinned: ['chunk.js'], entry: addScript('N', '/N/chunk.js'), expect: 'entry load-failed' },
   O: { note: "pin-site's hook: a stylesheet link of a sheet inline, added by code, reports loaded", hook: true, files: {}, map: [], pinned: [], inlineSheet: '/O/s.css',
     entry: "const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/O/s.css'; l.onload = () => fetch('/report?case=O&what=sheet-loaded'); l.onerror = () => fetch('/report?case=O&what=sheet-failed'); document.head.appendChild(l);", expect: 'entry sheet-loaded' },
+  P: { note: "form-action 'self': a form sent to the page's own origin", files: {}, map: false, pinned: [], entry: sendForm('P', false), expect: 'entry form-sent' },
+  Q: { note: "form-action 'self': a form sent to another origin", files: {}, map: false, pinned: [], entry: sendForm('Q', true), expect: 'entry refused-form-action' },
+  R: { note: "as P, under the git canister's sandbox (an opaque origin): 'self' is still the page's address", files: {}, map: false, pinned: [], sandbox: true, entry: sendForm('R', false), expect: 'entry form-sent' },
+  S: { note: 'as Q, under the sandbox', files: {}, map: false, pinned: [], sandbox: true, entry: sendForm('S', true), expect: 'entry refused-form-action' },
 };
+// The sandbox the git canister sends with every page of its /site family
+// (crates/git/src/site.rs SITE_SANDBOX), which the extensions put after
+// the pinned policy there.
+const SANDBOX = 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads';
 
 for (const [c, s] of Object.entries(cases)) {
   let entry = `${s.head || ''}\n${report(c, 'entry')}\n${s.entry}\n`.replace(/%SRI:([^%]+)%/g, (_, f) => sri(s.files[f]));
@@ -110,13 +127,16 @@ for (const [c, s] of Object.entries(cases)) {
   if (s.hook) pins.push(inline(HOOK.slice('<script>'.length, -'</script>'.length)));
   if (map) pins.push(inline(map));
   const styles = [EMPTY_STYLE, ...(sheet ? [inline('p{}')] : [])];
-  s.policy = `script-src ${pins.join(' ')}; style-src ${styles.join(' ')}; object-src 'none'; base-uri 'none'`;
+  s.policy = `script-src ${pins.join(' ')}; style-src ${styles.join(' ')}; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'${s.sandbox ? '; ' + SANDBOX : ''}`;
 }
 
 if (BROWSERS.length) {
   const seen = {};
   const server = createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
+    // A sandboxed page asks from an opaque origin: its module and its
+    // reports are cross-origin requests.
+    res.setHeader('access-control-allow-origin', '*');
     if (u.pathname === '/report') {
       (seen[u.searchParams.get('case')] ??= []).push(u.searchParams.get('what'));
       return res.writeHead(204).end();

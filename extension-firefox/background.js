@@ -55,9 +55,17 @@
 // host's pages, the two hosts' and a page that says it is an ic-git site
 // at a host not known: that one is held while its canister is read, and
 // asked for again once it is known, or given no script if it is not one.
+// Everything Firefox removes for one host that a page there keeps and
+// reads back, or that answers for it: removed once, when the origin is
+// first covered (clearOrigin). Firefox removes the Cache API's storage for
+// no single host, and a tab's sessionStorage is the tab's.
+const ORIGIN_DATA = { serviceWorkers: true, cookies: true, localStorage: true, indexedDB: true };
+const clearOrigin = o => browser.browsingData.remove({ hostnames: [new URL(o).hostname] }, ORIGIN_DATA);
 SiteHosts.setup({
   scripts: [{ id: 'site-hosts', js: ['content.js'] }],
-  clear: o => browser.browsingData.remove({ hostnames: [new URL(o).hostname] }, { serviceWorkers: true, cookies: true }),
+  clear: clearOrigin,
+  // The registry as check() reads it: both endpoints, which must agree.
+  options: () => ({ provider: twoRpcs, providerOnly: true, providerName: 'two RPCs' }),
 });
 
 const HOSTS = [Verifier.DEFAULTS.canister, Verifier.DEFAULTS.git];
@@ -76,7 +84,9 @@ const BLOCK = "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 
 // review): an origin of its own for each page, so one tenant's script
 // cannot reach another's pages, storage or the canister's own. A policy set
 // here replaces the page's, so each one set on a host's /site/ page carries
-// the same; a pinned domain is an origin of its own already, and gets none.
+// the same; a pinned domain is an origin of its own already, and gets none,
+// nor does a site host: there the policy the site sends stays, and this
+// extension's is added beside it (the page listener).
 // Never allow-same-origin, which would undo it. tools/extension-hosts-test.mjs
 // holds it to the canister's, word for word.
 const SITE_SANDBOX = 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads';
@@ -317,8 +327,22 @@ const clearWorkers = domains => browser.browsingData.remove({ hostnames: domains
 // after that is stopped, not reloaded again; and when each was last
 // reloaded for a page at a pinned domain that arrived unheld.
 const clearedFor = new Map(), unheld = new Map();
+// And once for each pinned domain, the first time a package that covers
+// it runs (storage.local keeps which): everything else its origin keeps
+// (ORIGIN_DATA), which a page that ran there before could have left for
+// the checked page to read as its own. Not again after: what the checked
+// page keeps is its user's. A package before this one removed service
+// workers only, so a domain it covered is cleared once by this one.
+async function clearOnce() {
+  const { clearedDomains = [] } = await browser.storage.local.get('clearedDomains');
+  for (const d of DOMAINS.filter(d => !clearedDomains.includes(d.domain))) {
+    if (await clearOrigin(domainOrigin(d)).then(() => true, () => false)) clearedDomains.push(d.domain);
+  }
+  await browser.storage.local.set({ clearedDomains });
+}
 async function clearAll() {
   await clearWorkers(DOMAINS.map(d => d.domain)).catch(() => {});
+  await clearOnce().catch(() => {});
   // A tab already at a pinned domain was loaded before this package ran
   // there (at install, or by a worker since removed): it loads again.
   for (const d of DOMAINS) for (const t of await browser.tabs.query({ url: domainOrigin(d) + '/*' }).catch(() => [])) browser.tabs.reload(t.id).catch(() => {});
@@ -478,10 +502,17 @@ browser.webRequest.onHeadersReceived.addListener(async d => {
   }
   // The policy as recorded: decide() compares it with the site's. What the
   // page gets on a host has the sandbox too (FILTER's host URLs are all
-  // under /site/).
+  // under /site/), in place of the response's own policy, which a raw
+  // host does not certify. At an origin of the site's own (a pinned
+  // domain, a site host) the policy the site sends stays and this one is
+  // added beside it: Firefox joins the two into one header, which a
+  // browser reads as two policies and enforces each (docs/EXTENSION.md,
+  // "Measurements", 24). A Content-Security-Policy-Report-Only header is
+  // another header, and is left as it came.
   applied.set(d.requestId, policy);
-  const headers = keep(d.responseHeaders).filter(h => !['content-security-policy', 'content-type'].includes(h.name.toLowerCase()));
-  headers.push({ name: 'Content-Security-Policy', value: onHost(d.url) ? sandboxed(policy) : policy });
+  const shared = onHost(d.url);
+  const headers = keep(d.responseHeaders).filter(h => !(h.name.toLowerCase() === 'content-type' || (shared && h.name.toLowerCase() === 'content-security-policy')));
+  headers.push({ name: 'Content-Security-Policy', value: shared ? sandboxed(policy) : policy });
   // What the tab gets is HTML (decide): the recorded page, which check E
   // read as UTF-8 HTML, or a document of ours. Typed as the response
   // said, an XML type would have even the checked bytes parsed as XML,

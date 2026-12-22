@@ -72,3 +72,30 @@
   sheet. Check E accepts and refuses the same pages as 1.3.0, and the
   canister's read_page with it. Measured in Chrome 159 and Firefox 162
   (docs/EXTENSION.md, "Measurements", 20 and 21).
+
+1.5.0 edd74c709e77df357d83f5ff61b1968af6e90044bd95278a3cf23a1a8f10bf11 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  A canister is a site host only by its module (audit 2026-12-21, high).
+  readSiteHost has a third check, H0, between H1 and H2: the module the
+  canister's certified state shows is the one the ic-git#site-host
+  record names. Before, a canister anyone made, running a module of
+  their own that certifies a repo's name and the git canister's id at
+  /.well-known/ic-git-site, with its controllers then set to the git
+  canister alone, was read as that repo's site host: verify({ siteHost })
+  verified the repo's recorded page at its origin, and judge() allowed
+  it as a backend with a warning. With no record, or none readable, no
+  canister is a site host. judge() calls a canister the git canister
+  alone controls approved when it runs the recorded module, blocked
+  when it runs another or there is no record (both were governed,
+  allowed and warned), and unreadable when the record cannot be read
+  (was governed). A genuine host is refused between a git canister
+  upgrade and the record that follows it (docs/LARGE_SITES.md, "The
+  release window"). A copy of 1.2.0 to 1.4.0 that reads site hosts is
+  not safe to carry.
+  derivePolicy adds form-action 'self' to every policy: a form in a
+  verified page is not sent to another origin. Check E accepts and
+  refuses the same pages as 1.4.0.
+  pageLead(text) is new: where a page's leading comments and doctype
+  end, comments read as the walk reads them. The loader writes its
+  policy there, and no longer after a comment the parser had already
+  ended (audit 2026-12-21, medium; loader/index.html outside the core
+  also checks the parsed result).

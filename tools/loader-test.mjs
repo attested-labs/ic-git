@@ -10,8 +10,14 @@
 //   - derivePolicy pins exactly the scripts and styles a page loads: fixed
 //     cases offline, and both live sites produce a policy; and it refuses
 //     exactly the pages check E refuses, for the same reason;
+//   - where the loader writes its policy into a page it runs (the core's
+//     pageLead): after the page's leading comments and doctype, each
+//     comment ended where the browser's parser ends it;
 //   - with --browser, in headless Chrome: the crossorigin edit "run it" makes
-//     is refused whenever it would change anything but the pinned tags, the
+//     is refused whenever it would change anything but the pinned tags; the
+//     policy the loader writes governs every page it runs, one whose first
+//     bytes end a comment early among them, and a text whose policy the
+//     parser would not put first is refused; the
 //     page runs when opened from disk, a verified page it runs keeps to its
 //     pinned policy, and derivePolicy agrees with a second
 //     derivation from the browser's own parser on both live pages.
@@ -19,7 +25,10 @@
 //   node tools/loader-test.mjs            # all of it (needs the network)
 //   node tools/loader-test.mjs --offline  # the block comparison only
 //   node tools/loader-test.mjs --browser "/path/to/Google Chrome"   # adds the
-//     DOM cases; any Chromium works (the offline cases need no network)
+//     DOM cases; any Chromium works
+//   node tools/loader-test.mjs --offline --browser <path>   # the DOM cases
+//     that need no network: the two edits, the page opened from disk, and
+//     the parser's agreement on the fixed pages
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
@@ -323,7 +332,7 @@ const pinnedPages = [];
   const I = 'sha384-XIhEYmHnXytH69pjI0KFgnptcvdZ2ZdkD3c+uSIC3Xoxuc+tCO3UX4l1/JieQMTS';
   const J = 'sha512-' + 'A'.repeat(86) + '==';
   const page = 'https://example.raw.icp0.io/site/r/';
-  const tail = "; object-src 'none'; frame-src 'none'; base-uri 'none'";
+  const tail = "; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'";
   // The empty text's hash, which every policy pins for an empty <style>.
   const E = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
   const none = `script-src 'none'; style-src ${E}` + tail, one = `script-src ${h('x()')}; style-src ${E}` + tail;
@@ -415,6 +424,39 @@ const pinnedPages = [];
   for (const t of apart) console.log('        ' + t);
   console.log(`${apart.length ? 'FAIL' : 'PASS'}  check E and derivePolicy agree on ${pages.length - apart.length}/${pages.length} fixed pages`);
   if (apart.length) process.exitCode = 1;
+}
+
+// Where the loader writes its <base> and its policy (pageLead): past the
+// leading white space, comments and doctype, a comment ending where the
+// parser ends it. `|` marks the place in each page.
+const leadPages = [
+  ['an empty page', '|'],
+  ['no doctype', '|<p>x</p>'],
+  ['a doctype', '<!doctype html>|<html><head></head><body>x</body></html>'],
+  ['a doctype in capitals, with a public id', '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN">|<p>'],
+  ['white space and comments before the doctype', ' \n\x3c!-- a -->\t\x3c!-- b -->\n<!doctype html>|<p>'],
+  ['white space after the doctype stays with the page', '<!doctype html>|\n<p>'],
+  ['a comment after the doctype stays with the page', '<!doctype html>|\x3c!-- c --><p>'],
+  ['an empty comment, then markup, then --> (2026-12-21)', '\x3c!-->|<p>--><script>x()</script>'],
+  ['...ended by ->', '\x3c!--->|<p>--><script>x()</script>'],
+  ['a comment ended by --!>', '\x3c!-- a --!>|<p>--><script>x()</script>'],
+  ['...then a doctype', '\x3c!-- a --!><!doctype html>|<p>-->'],
+  ['a comment holding an empty one ends with it', '\x3c!-- \x3c!--> |--><p>'],
+  ['a comment that never ends', ' |\x3c!-- <p>'],
+  ['a bogus comment is the page\'s', '|<!x><!doctype html><p>'],
+  ['a doctype that never ends', '|<!doctype html'],
+  ['text first', '|x \x3c!-- a --><!doctype html>'],
+];
+{
+  const bad = [];
+  for (const [name, marked] of leadPages) {
+    const want = marked.indexOf('|'), page = marked.replace('|', '');
+    const got = Verifier.pageLead(page);
+    if (got !== want) bad.push(`${name}: at ${got}, not ${want}`);
+  }
+  for (const b of bad) console.log('        ' + b);
+  console.log(`${bad.length ? 'FAIL' : 'PASS'}  the loader's policy goes after a page's leading comments and doctype, as the parser reads them: ${leadPages.length - bad.length}/${leadPages.length} pages`);
+  if (bad.length) process.exitCode = 1;
 }
 
 const browser = process.argv[process.argv.indexOf('--browser') + 1];
@@ -571,20 +613,91 @@ async function domCases(bin) {
       if (!ok) process.exitCode = 1;
     });
 
+    // The policy the loader writes ahead of a page it runs (underPolicy,
+    // policyFirst, taken from the file as written, with the core beside
+    // them). Each page is written as run() writes it, into a frame, under
+    // a policy that runs no script: a script of the page that runs has
+    // escaped the policy. Then the reading run() had before 2026-12-21,
+    // which took a comment to end only at "-->": what it would write is
+    // put to policyFirst, which must refuse every text whose policy the
+    // parser does not put first.
+    {
+      const fns = between(html, "  const XHTML = 'http://www.w3.org/1999/xhtml';", '  function run(r) {');
+      const esc = /\n  (const esc = [^\n]+)\n/.exec(html);
+      assert.ok(esc, 'loader/index.html esc not found');
+      const SCRIPT = '<script>parent.postMessage("ran", "*")</script>';
+      const pages = [
+        ['a plain page', '<!doctype html><html><head><title>t</title></head><body>' + SCRIPT, 'held'],
+        ['no doctype, a script first', SCRIPT, 'held'],
+        ['comments, then a doctype', '\x3c!-- a --> \x3c!-- b --><!DOCTYPE html>' + SCRIPT, 'held'],
+        ['an empty comment, markup, then -->: the meta would land in the body', '\x3c!--><p>-->' + SCRIPT, 'unheld'],
+        ['an empty comment, a script, then -->: the script would come first', '\x3c!-->' + SCRIPT + '-->', 'unheld'],
+        ['...ended by ->', '\x3c!--->' + SCRIPT + '-->', 'unheld'],
+        ['a comment ended by --!>, markup, then -->', '\x3c!-- x --!><p>-->' + SCRIPT, 'unheld'],
+        ['...and a doctype after it', '\x3c!-- x --!><p>--><!doctype html>' + SCRIPT, 'unheld'],
+        ['a bogus comment, then a script', '<!x>' + SCRIPT, 'held'],
+      ];
+      const expr = `(async () => {
+        ${between(html, '// === core ===', '// === end core ===')}
+        ${esc[1]}
+        ${fns}
+        const POLICY = "script-src 'none'", URL_ = 'https://example.invalid/site/r/';
+        // What the reading before 2026-12-21 would write.
+        const old = src => {
+          const lead = /^(?:\\s|\\x3c!--[\\s\\S]*?-->)*(?:<!doctype[^>]*>)?/i.exec(src)[0].length;
+          return [src.slice(0, lead) + '<base href="' + esc(URL_) + '"><meta http-equiv="Content-Security-Policy" content="' + esc(POLICY) + '">' + src.slice(lead), lead];
+        };
+        // Written into a frame as run() writes the page: whether a script of it runs.
+        const runs = html => new Promise(done => {
+          const f = document.createElement('iframe');
+          document.body.appendChild(f);
+          const heard = e => { if (e.source === f.contentWindow) finish(true); };
+          const finish = ran => { removeEventListener('message', heard); f.remove(); done(ran); };
+          addEventListener('message', heard);
+          f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+          setTimeout(() => finish(false), 300);
+        });
+        const out = [];
+        for (const [, src] of ${JSON.stringify(pages)}) {
+          let mine;
+          try { mine = (await runs(underPolicy(src, URL_, POLICY))) ? 'ran' : 'held'; } catch (e) { mine = 'refused'; }
+          const [was, lead] = old(src);
+          out.push([mine, (await runs(was)) ? 'ran' : 'held', policyFirst(was, lead, URL_, POLICY) ? 'taken' : 'refused', await runs(src) ? 'ran' : 'held']);
+        }
+        return JSON.stringify(out);
+      })()`;
+      const res = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+      assert.ok(!res.exceptionDetails, JSON.stringify(res.exceptionDetails));
+      JSON.parse(res.result.value).forEach(([mine, was, check, bare], i) => {
+        const [name, , kind] = pages[i];
+        // Every page runs its script when written with no policy (the
+        // frame works); none does as the loader writes it now. The old
+        // reading held the first kind and let the second run, and the
+        // check on the parsed text refuses exactly those.
+        const want = kind === 'held' ? ['held', 'held', 'taken', 'ran'] : ['held', 'ran', 'refused', 'ran'];
+        const ok = JSON.stringify([mine, was, check, bare]) === JSON.stringify(want);
+        console.log(`${ok ? 'PASS' : 'FAIL'}  the loader's policy: ${name} -> ${kind === 'held' ? 'governed, as before' : 'governed now; the old reading let its script run, and the parsed check refuses that text'}${ok ? '' : ` (got ${[mine, was, check, bare]}, want ${want})`}`);
+        if (!ok) process.exitCode = 1;
+      });
+    }
+
     // The page itself, opened from disk as a user opens it: every script
-    // parses and runs, and ?repo= fills the form and starts a check.
+    // parses and runs, and ?repo= fills the form and starts a check (with
+    // --offline it is opened with no repo, and checks nothing).
+    const offline = process.argv.includes('--offline');
     await send('Runtime.enable');
     await send('Page.enable');
     const load = new Promise(r => { loaded = () => r(true); setTimeout(() => r(false), 15_000).unref(); });
-    const nav = await send('Page.navigate', { url: new URL('../loader/index.html?repo=no-such-repo', import.meta.url).href });
+    const nav = await send('Page.navigate', { url: new URL('../loader/index.html' + (offline ? '' : '?repo=no-such-repo'), import.meta.url).href });
     assert.ok(!nav.errorText, nav.errorText);
     assert.ok(await load, 'loader/index.html did not fire load');
     const page = (await send('Runtime.evaluate', { returnByValue: true, expression:
       "JSON.stringify({ core: typeof Verifier, repo: document.getElementById('repo').value, out: document.getElementById('out').textContent.length > 0 })" })).result.value;
-    const want = JSON.stringify({ core: 'object', repo: 'no-such-repo', out: true });
+    const want = JSON.stringify(offline ? { core: 'object', repo: '', out: false } : { core: 'object', repo: 'no-such-repo', out: true });
     const loads = page === want && thrown.length === 0;
-    console.log(`${loads ? 'PASS' : 'FAIL'}  loader/index.html opened from disk: scripts run, ?repo= fills the form and starts a check${loads ? '' : ` (got ${page}; ${thrown.join(' | ') || 'no exceptions'})`}`);
+    console.log(`${loads ? 'PASS' : 'FAIL'}  loader/index.html opened from disk: scripts run${offline ? '' : ', ?repo= fills the form and starts a check'}${loads ? '' : ` (got ${page}; ${thrown.join(' | ') || 'no exceptions'})`}`);
     if (!loads) process.exitCode = 1;
+    if (offline) console.log('SKIP  a verified page run from the loader (ic-vote, live): not with --offline');
 
     // A verified page run from the loader (?run=1 runs it once verified):
     // ic-vote's, whose script writes a link to its own origin, so the link
@@ -593,20 +706,22 @@ async function domCases(bin) {
     // (here by the test, as an injected one would be) does not run.
     thrown.length = 0;
     const ran = new Promise(r => { loaded = () => r(true); setTimeout(() => r(false), 60_000).unref(); });
-    await send('Page.navigate', { url: new URL('../loader/index.html?repo=ic-vote&run=1', import.meta.url).href });
-    await ran;
+    if (!offline) await send('Page.navigate', { url: new URL('../loader/index.html?repo=ic-vote&run=1', import.meta.url).href });
+    if (!offline) await ran;
     let run;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 60 && !offline; i++) {
       await sleep(1_000);
       run = JSON.parse((await send('Runtime.evaluate', { returnByValue: true, expression:
         "JSON.stringify({ policy: (document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]') || {}).content || '', text: document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 160) : '' })" })).result.value);
       if (/The ballot page is at/.test(run.text)) break;
     }
+    if (!offline) {
     run.injected = (await send('Runtime.evaluate', { returnByValue: true, expression:
       "(() => { const s = document.createElement('script'); s.textContent = 'window.__injected = 1'; document.head.appendChild(s); return window.__injected || 0; })()" })).result.value;
     const pinned = /The ballot page is at https:\/\//.test(run.text) && /^script-src /.test(run.policy) && run.injected === 0;
     console.log(`${pinned ? 'PASS' : 'FAIL'}  a verified page run from the loader: its pinned script runs, under the pinned policy, and a script added after it does not${pinned ? '' : ` (got ${JSON.stringify(run)})`}`);
     if (!pinned) process.exitCode = 1;
+    }
 
     // derivePolicy against a second derivation written from the browser's
     // own parser, on both live pages: the scripts and styles the DOM holds,
@@ -647,7 +762,7 @@ async function domCases(bin) {
       if (doc.querySelector('link[rel~="stylesheet" i][href]')) return 'refused: external stylesheet';
       for (const el of doc.querySelectorAll('style')) styles.push(await h(el.textContent));
       const s = l => [...new Set(l)].join(' ') || "'none'";
-      return 'script-src ' + s([...scripts, ...mapped]) + '; style-src ' + s(styles) + "; object-src 'none'; frame-src 'none'; base-uri 'none'";
+      return 'script-src ' + s([...scripts, ...mapped]) + '; style-src ' + s(styles) + "; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'";
     }`;
     // The same on the fixed pages derivePolicy pins: the browser's parser
     // finds the scripts and styles it found, and no others.

@@ -22,7 +22,13 @@
 //     SITE_SANDBOX). Both extensions replace a page's policy, so both put
 //     the same directive back on what they set for a host's /site/ page --
 //     the pinned policy, and "open anyway" -- and never at a domain, which
-//     is an origin of its own already.
+//     is an origin of its own already;
+//   - at an origin of a site's own (a pinned domain, a site host) the
+//     policy the site sends stays, and the pinned one is added beside it
+//     (Chrome's rule appends, Firefox's listener keeps the header); on the
+//     hosts it is replaced; a report-only policy is left as it came;
+//   - and what a pinned domain's origin kept from before it was covered is
+//     removed once, by each worker, and never again.
 // The rules are read as in tools/extension-domains-test.mjs: a regexFilter
 // as a regular expression, case-insensitively unless the rule says
 // otherwise, against the URL as the browser presents it.
@@ -311,7 +317,12 @@ step('both extensions put back the git canister\'s sandbox, word for word', () =
 
 const P = "script-src 'sha256-AAAA'; style-src 'sha256-BBBB'; object-src 'none'";
 
-await stepAsync('Chrome: a pinned page keeps the sandbox on the host, and has none at its domain', async () => {
+// A canister id that is no pinned host: a site host's.
+const SITE_HOST = 'ryjl3-tyaaa-aaaaa-aaaba-cai';
+// What a site sends at an origin of its own, from its _headers file.
+const OWN = "connect-src 'self'; frame-ancestors 'none'", REPORT = "script-src 'none'; report-uri /r";
+
+await stepAsync('Chrome: a pinned page keeps the sandbox on the host, where its policy replaces the response\'s; at its domain and at a site host it has none, and is added beside the site\'s own', async () => {
   const { w, log } = load('extension/background.js', ['pin', 'unpin']);
   const rules = async (fn) => {
     log.length = 0;
@@ -332,8 +343,23 @@ await stepAsync('Chrome: a pinned page keeps the sandbox on the host, and has no
   for (const url of ['https://ic-git.com/', 'https://ic-git.com/index.html?x']) {
     const hit = at(url);
     assert.equal(hit.length, 1, url);
-    assert.deepEqual([csp(hit[0]).operation, csp(hit[0]).value], ['set', P], url + ' is an origin of its own: no sandbox');
+    assert.deepEqual([csp(hit[0]).operation, csp(hit[0]).value], ['append', P], url + ' is an origin of its own: no sandbox, and the site\'s own policy stays');
   }
+  // A site host, an origin of its own too.
+  const hosted = await rules(() => w.pin(103, SITE_HOST, 'web', P));
+  assert.equal(hosted.addRules.length, 1);
+  for (const url of ['https://' + SITE_HOST + '.icp0.io/', 'https://' + SITE_HOST + '.icp0.io/index.html?x#y']) {
+    assert.ok(applies(hosted.addRules[0], url, 'main_frame'), url);
+    assert.deepEqual([csp(hosted.addRules[0]).operation, csp(hosted.addRules[0]).value], ['append', P], url);
+  }
+  assert.ok(!applies(hosted.addRules[0], 'https://' + SITE_HOST + '.icp0.io/other', 'main_frame'), 'another page there is pinned');
+  // No rule a pin makes names any header but the policy's: a report-only
+  // policy the site sends is left as it came, never enforced.
+  for (const r of [...pinned.addRules, ...hosted.addRules]) assert.deepEqual(r.action.responseHeaders.map(h => h.header), ['Content-Security-Policy'], 'rule ' + r.id);
+  // The rules under a pinned one set their no-script policy at a lower
+  // priority, so they do not apply beside it (Chrome lets no rule set a
+  // header a higher-priority rule appended to).
+  for (const r of chromeRules.filter(r => r.action.type === 'modifyHeaders')) assert.ok(r.priority < pinned.addRules[0].priority, 'static rule ' + r.id + ' is not under a pinned policy');
   for (const r of pinned.addRules) assert.ok(pinned.removeRuleIds.includes(r.id), 'rule ' + r.id + ' is not replaced when pinned again');
   const domainRule = pinned.addRules.find(r => r.id !== 101);
   assert.ok(domainRule && domainRule.id >= 1_000_000, 'the domain\'s rule id is in a range of its own');
@@ -372,9 +398,23 @@ await stepAsync('Firefox: a verified page keeps the sandbox on the host, and has
   assert.equal(w.applied.get('q1'), P, 'the policy kept for the body\'s check is the record\'s: with the sandbox in it a verified page would never match and reload');
   out = await ask('q2', 'https://' + git + '/site/ic-git/');
   assert.deepEqual(cspOf(out.responseHeaders), [P + '; ' + SANDBOX]);
-  out = await ask('q3', 'https://ic-git.com/');
+  out = await ask('q3', 'https://ic-git.com/', [{ name: 'Content-Type', value: 'text/html' }]);
   assert.deepEqual(cspOf(out.responseHeaders), [P], 'a domain is an origin of its own: no sandbox');
   assert.equal(w.applied.get('q3'), P);
+  // The site's own policy there stays, with the pinned one beside it; on
+  // the host what arrives is replaced. A report-only policy is another
+  // header, left as it came at both.
+  const own = [{ name: 'content-security-policy', value: OWN }, { name: 'Content-Security-Policy-Report-Only', value: REPORT }, { name: 'Content-Type', value: 'text/html' }];
+  const reportOnly = h => h.filter(x => x.name.toLowerCase() === 'content-security-policy-report-only').map(x => x.value);
+  out = await ask('q5', 'https://ic-git.com/', own);
+  assert.deepEqual(cspOf(out.responseHeaders), [OWN, P], 'the domain\'s own policy was dropped, or the pinned one not added');
+  assert.deepEqual(reportOnly(out.responseHeaders), [REPORT]);
+  assert.equal(w.applied.get('q5'), P);
+  out = await ask('q6', 'https://ic-git.com/other', own);
+  assert.deepEqual(cspOf(out.responseHeaders), [OWN, BLOCK], 'a page no record covers keeps the site\'s policy and runs no script');
+  out = await ask('q7', A, own);
+  assert.deepEqual(cspOf(out.responseHeaders), [P + '; ' + SANDBOX], 'on the host the response\'s policy is replaced');
+  assert.deepEqual(reportOnly(out.responseHeaders), [REPORT]);
   // Open anyway: run as the canister serves it, sandboxed, whatever this
   // response says (a raw host's answer is not certified).
   store.allowed = { ['7:' + w.keyOf(Verifier.DEFAULTS.git, 'a')]: true };
@@ -382,6 +422,56 @@ await stepAsync('Firefox: a verified page keeps the sandbox on the host, and has
   assert.deepEqual(cspOf(out.responseHeaders), [SANDBOX]);
   assert.ok(!out.responseHeaders.some(h => h.name.toLowerCase() === 'set-cookie'), 'the headers that act are still stripped');
 });
+
+await stepAsync('Firefox: at a site host the site\'s own policy stays, the pinned one beside it, with no sandbox', async () => {
+  const store = {};
+  const known = { 'api.storage.local.get': () => ({ siteHosts: { [SITE_HOST]: { repo: 'web', since: 1, cleared: true } } }) };
+  const { w, log } = load('extension-firefox/background.js', ['FILTER', 'keyOf', 'applied'], store, known);
+  const listener = log.find(([p, a]) => p === 'api.webRequest.onHeadersReceived.addListener' && a[1] === w.FILTER)[1][0];
+  store.sites = { [w.keyOf(SITE_HOST, 'web')]: { host: SITE_HOST, repo: 'web', status: 'verified', checkedAt: Date.now(), policy: P, bundleHash: 'x' } };
+  const at = 'https://' + SITE_HOST + '.icp0.io/';
+  const served = [{ name: 'Content-Security-Policy', value: OWN }, { name: 'Content-Security-Policy-Report-Only', value: REPORT }, { name: 'Set-Cookie', value: 'x=1' }];
+  const ask = (requestId, url) => listener({ tabId: 7, requestId, statusCode: 200, type: 'main_frame', url, responseHeaders: served });
+  let out = await ask('s1', at);
+  assert.deepEqual(cspOf(out.responseHeaders), [OWN, P]);
+  assert.deepEqual(out.responseHeaders.filter(h => /report-only/i.test(h.name)).map(h => h.value), [REPORT], 'a report-only policy is left as it came');
+  assert.ok(!out.responseHeaders.some(h => h.name.toLowerCase() === 'set-cookie'), 'the headers that act are still stripped');
+  assert.equal(w.applied.get('s1'), P);
+  out = await ask('s2', at + 'elsewhere');
+  assert.deepEqual(cspOf(out.responseHeaders), [OWN, BLOCK], 'another page there runs no script');
+});
+
+// What an origin kept from before it was covered (audit of 2026-12-21):
+// the checked page would read it as its own.
+for (const [name, file, filter, want] of [
+  ['Chrome', 'extension/background.js', { origins: ['https://ic-git.com'] }, ['cacheStorage', 'cookies', 'fileSystems', 'indexedDB', 'localStorage', 'serviceWorkers']],
+  ['Firefox', 'extension-firefox/background.js', { hostnames: ['ic-git.com'] }, ['cookies', 'indexedDB', 'localStorage', 'serviceWorkers']],
+]) {
+  await stepAsync(name + ': a pinned domain\'s storage from before it was covered is removed once, and never again; its service workers at every start', async () => {
+    const local = {};
+    const extra = { 'api.storage.local.get': k => (k in local ? { [k]: structuredClone(local[k]) } : {}), 'api.storage.local.set': o => { Object.assign(local, structuredClone(o)); },
+      'api.tabs.query': () => [] };
+    const start = async () => {
+      const { log } = load(file, [], {}, extra);
+      const listeners = log.filter(([p]) => p === 'api.runtime.onInstalled.addListener' || p === 'api.runtime.onStartup.addListener').map(([, a]) => a[0]);
+      log.length = 0;
+      for (const l of new Set(listeners)) await l();
+      return log.filter(([p]) => p === 'api.browsingData.remove').map(([, a]) => a);
+    };
+    const whole = r => r.filter(([, types]) => types.localStorage);
+    let removed = await start();
+    assert.equal(whole(removed).length, 1, 'the domain\'s storage was not removed at the first start');
+    assert.deepEqual(whole(removed)[0][0], filter);
+    assert.deepEqual(Object.keys(whole(removed)[0][1]).filter(k => whole(removed)[0][1][k]).sort(), want);
+    assert.deepEqual(local.clearedDomains, ['ic-git.com']);
+    // Every start after: the service workers again, the storage never.
+    for (let i = 0; i < 2; i++) {
+      removed = await start();
+      assert.equal(whole(removed).length, 0, 'the domain\'s storage was removed again: what the checked page keeps is its user\'s');
+      assert.ok(removed.some(([, types]) => types.serviceWorkers && !types.localStorage), 'its service workers are no longer removed at a start');
+    }
+  });
+}
 
 // A sandboxed page's requests have an opaque initiator, which a rule
 // naming initiatorDomains does not match (Chromium matches an opaque

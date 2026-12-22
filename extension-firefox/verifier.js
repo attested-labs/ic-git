@@ -6,13 +6,16 @@
 // hash and controllers out of a certificate the IC signed (docs/CERTIFIED.md),
 // Verifier.readSiteHost(canisterId, options) -> whether a canister is a site
 // host of the git canister, and which repo and commit it serves, from its
-// certified state and its own certified answer (docs/LARGE_SITES.md,
+// certified state, the registry's record of the site host module, and its
+// own certified answer (docs/LARGE_SITES.md,
 // section 1), and Verifier.checkBackends(repo, options) -> which canisters
 // a verified page may call, judged from those reads (docs/GOVERNANCE.md,
 // section 4). verify({ siteHost }) checks a site where its site host
 // serves it. The last three need core/bls12-381.js loaded first (a vendored verifier,
 // tools/vendor-bls.mjs); without it a certificate is reported unverified,
-// never trusted.
+// never trusted. Verifier.pageLead(text) -> where a page's leading
+// comments and doctype end, as the walk reads them (the loader writes its
+// policy there).
 //
 // The source of truth is core/verifier.js. loader/index.html carries it
 // inline, byte-identical, because the loader must stay one file (its hash
@@ -30,7 +33,7 @@
 // fails until VERSION and core/RELEASES say so (`--release`).
 const Verifier = (() => {
   'use strict';
-  const VERSION = '1.4.0';
+  const VERSION = '1.5.0';
   const te = new TextEncoder(), td = new TextDecoder();
   // The IC's DER wrapping of a 96-byte BLS12-381 G2 public key: a fixed
   // 37-byte prefix, the algorithm identifier, then the key.
@@ -944,24 +947,57 @@ function unverifiableSubresource(servedPath, body) {
     return { repo: info.repo, commit: info.commit, gitCanister: info.git_canister, time };
   }
 
+  // The site host module, as the registry records it, against the module
+  // a canister's certified state shows: { ok, unread, detail }. `unread`:
+  // the record could not be read, so nothing can be said. The one thing
+  // that ties a canister the git canister controls to the git canister's
+  // own making is this module: anyone may install a module of their own
+  // in a canister of their own, have it certify any repo's name and the
+  // git canister's id, and then hand the canister to the git canister,
+  // whose certified state then shows exactly what a site host's does.
+  // ic-git's module takes the git canister's name from whoever installs
+  // it and its content from its controllers alone, so a canister that
+  // runs it and names the git canister was installed by the git canister.
+  // No other module is known to do so, and none is taken.
+  async function siteHostModule(o, st) {
+    const runs = 'runs module ' + (st.moduleHash || 'none').slice(0, 16) + '...';
+    let rec;
+    try { rec = decodeGet((await readRecord(o, SITE_HOST_KEY)).ret); } catch (e) {
+      return { ok: false, unread: true, detail: 'the ' + SITE_HOST_KEY + ' record could not be read (' + (e.message || e) + '), so it cannot be said to run ic-git\'s site host module' };
+    }
+    if (!rec.present) return { ok: false, detail: runs + ', and the registry holds no ' + SITE_HOST_KEY + ' record: it cannot be said to run ic-git\'s site host module' };
+    if (!st.moduleHash || st.moduleHash !== rec.bundleHash) {
+      return { ok: false, detail: runs + ', where ' + SITE_HOST_KEY + ' records ' + rec.bundleHash.slice(0, 16) + '... (commit ' + rec.commit.slice(0, 12) + '): not ic-git\'s site host module, or a release under way, which the record follows' };
+    }
+    return { ok: true, detail: 'the site host module of commit ' + rec.commit.slice(0, 12) + ' (' + st.moduleHash.slice(0, 16) + '...)' };
+  }
+
   // Whether `canisterId` is a site host of the pinned git canister, and the
   // repo and commit it serves: { canister, siteHost, repo, commit,
   // moduleHash, controllers, stale, checks }. H1: its certified state shows
-  // the git canister its only controller. H2: its certified answer at
-  // /.well-known/ic-git-site names a repo and commit, and that same git
-  // canister. The second binds the first: the module sets the name it
-  // reports from whoever installs it or sends it a commit, and only a
-  // controller can do either, so a canister someone else made and then
-  // handed to the git canister names its maker, not the git canister.
-  // What module it runs is the backend check's (judge), which holds it to
-  // the ic-git#site-host record.
+  // the git canister its only controller. H0: the module that state shows
+  // is the one the ic-git#site-host record names. H2: its certified answer
+  // at /.well-known/ic-git-site names a repo and commit, and that same git
+  // canister.
+  //
+  // H0 is what makes the other two mean anything (siteHostModule): the
+  // recorded module sets the name it reports from whoever installs it or
+  // sends it a commit, and only a controller can do either, so a canister
+  // running it that someone else made and then handed to the git canister
+  // names its maker, not the git canister. A canister running any other
+  // module says whatever its author wrote, and is no site host here,
+  // whoever controls it now. With no record read, it is not one either:
+  // nothing is taken on the two other checks alone. Between a git canister
+  // upgrade and the record that follows it a genuine host fails H0
+  // (docs/LARGE_SITES.md, section 1, "The verifier").
   async function readSiteHost(canisterId, options) {
     const o = { ...DEFAULTS, ...options };
     o.fetch = o.fetch || globalThis.fetch.bind(globalThis);
     const checks = [];
     const check = (id, ok, label, detail) => { checks.push({ id, ok, label, detail: detail || '' }); return ok; };
     const out = { canister: canisterId, siteHost: false, repo: null, commit: null, moduleHash: null, controllers: null, stale: false, checks };
-    const H1 = 'the git canister alone controls it (a site host)', H2 = 'its certified /.well-known/ic-git-site names the site it serves';
+    const H1 = 'the git canister alone controls it (a site host)', H0 = 'it runs the site host module the registry records',
+      H2 = 'its certified /.well-known/ic-git-site names the site it serves';
     const st = await readCanisterState(canisterId, o);
     Object.assign(out, { moduleHash: st.moduleHash, controllers: st.controllers, stale: st.stale });
     if (!st.certified) {
@@ -971,8 +1007,10 @@ function unverifiableSubresource(servedPath, body) {
     }
     const ctl = st.controllers;
     if (!check('H1', ctl.length === 1 && ctl[0] === o.git, H1, ctl.length === 1 && ctl[0] === o.git
-      ? 'certified ' + new Date(st.time).toISOString() + (st.stale ? ' (STALE)' : '') + '; module ' + (st.moduleHash || 'none').slice(0, 16) + '...'
+      ? 'certified ' + new Date(st.time).toISOString() + (st.stale ? ' (STALE)' : '')
       : 'controlled by ' + (ctl.length ? ctl.join(', ') : 'nobody') + ': it is no site host of the git canister ' + o.git)) return out;
+    const mod = await siteHostModule(o, st);
+    if (!check('H0', mod.ok, H0, mod.ok || mod.unread ? mod.detail : 'it ' + mod.detail)) return out;
     let wk;
     try { wk = await wellKnown(o, canisterId); } catch (e) { check('H2', false, H2, e.message || String(e)); return out; }
     if (wk.gitCanister !== o.git) { check('H2', false, H2, 'it names ' + wk.gitCanister + ' as the git canister that copied it, not ' + o.git); return out; }
@@ -1005,13 +1043,17 @@ function unverifiableSubresource(servedPath, body) {
   //               the record does not name yet (the record follows each
   //               upgrade by a block or two, and a failed publish leaves
   //               it behind). Allowed, warned: the change was still voted.
-  //               Or a site host running a module the record does not
-  //               name: the git canister installs only the module it
-  //               carries, so this is a release under way (the hosts are
-  //               upgraded one at a time after it, and the record follows).
   //   blocked     controllers are exactly ic-git but no record approves the
   //               module it runs -- the one case a verified page must not
-  //               reach, since governance promised otherwise.
+  //               reach, since governance promised otherwise. Or
+  //               controllers are exactly the git canister, but the module
+  //               is not the one ic-git#site-host records, or there is no
+  //               record: that module is all that says the git canister
+  //               made the canister, and anyone can hand the git canister
+  //               one of their own (siteHostModule). A genuine host reads
+  //               so between a git canister upgrade and the record that
+  //               follows it; it is not told apart from a foreign one, so
+  //               it is not allowed.
   //   immutable   nobody holds it: its code can never change. Allowed.
   //   ungoverned  anyone else holds it (an owner, ic-git among others; or
   //               ic-git under a governor that is not the pinned one, or
@@ -1049,21 +1091,14 @@ function unverifiableSubresource(servedPath, body) {
     } else if (canisterId === o.git && ctl.length === 1 && o.gitGovernor && ctl[0] === o.gitGovernor.id) {
       Object.assign(b, await judgeGoverned(o, st, o.gitGovernor, GIT_KEY));
     } else if (canisterId !== o.git && ctl.length === 1 && ctl[0] === o.git) {
-      // A site host: whatever it runs, the git canister installed, and the
-      // git canister is judged on its own. The record says which module
-      // that is meant to be.
-      const host = 'an ic-git site host, controlled by the git canister alone';
-      let rec;
-      try { rec = decodeGet((await readRecord(o, SITE_HOST_KEY)).ret); } catch (e) {
-        Object.assign(b, { kind: 'governed', ok: true, warn: true, detail: host + '; its ' + SITE_HOST_KEY + ' record could not be read: ' + e.message });
-        rec = null;
-      }
-      if (rec && rec.present && st.moduleHash === rec.bundleHash) {
-        Object.assign(b, { kind: 'approved', ok: true, detail: host + '; runs the site host module of commit ' + rec.commit.slice(0, 12) });
-      } else if (rec) {
-        Object.assign(b, { kind: 'governed', ok: true, warn: true, detail: host + '; but runs module ' + (st.moduleHash || 'none').slice(0, 16) + '...'
-          + (rec.present ? ', where ' + SITE_HOST_KEY + ' records ' + rec.bundleHash.slice(0, 16) + '... (commit ' + rec.commit.slice(0, 12) + '): a release under way' : ', and the registry holds no ' + SITE_HOST_KEY + ' record') });
-      }
+      // Held by the git canister alone: a site host if it runs the recorded
+      // module, and nothing this can vouch for otherwise. Whatever the git
+      // canister installs is that module, so one running another was not
+      // installed by it: it was handed over, or its release is under way.
+      const mod = await siteHostModule(o, st);
+      if (mod.ok) Object.assign(b, { kind: 'approved', ok: true, detail: 'an ic-git site host, controlled by the git canister alone; runs ' + mod.detail });
+      else if (mod.unread) b.detail = 'controlled by the git canister alone, but ' + mod.detail;
+      else Object.assign(b, { kind: 'blocked', detail: 'controlled by the git canister alone, but ' + mod.detail });
     } else if (ctl.length === 0) {
       Object.assign(b, { kind: 'immutable', ok: true, detail: 'controlled by nobody: its code can never change' });
     } else {
@@ -1195,11 +1230,18 @@ function unverifiableSubresource(servedPath, body) {
   // The Content-Security-Policy that admits exactly the scripts and styles a
   // verified page loads and nothing else: each inline <script> and <style>
   // by the sha256 of its text, each external script (and modulepreload) by
-  // its integrity hashes; no frames, objects or <base>. A <script> the
+  // its integrity hashes; no frames, objects or <base>, and no form sent
+  // to another origin (form-action 'self': markup put into a verified page
+  // cannot post what the user types elsewhere). A <script> the
   // browser does not run (a data block, a nomodule script) gets no pin. An
   // external stylesheet cannot be pinned: Chrome takes no hash source for
   // one, and a URL source admits whatever is served there to markup that
   // drops the integrity attribute.
+  //
+  // What the page reads as data is not this policy's: no connect-src,
+  // img-src or default-src, since a verified app calls hosts of its own
+  // choosing, and which ones is not in its record (SECURITY.md, "Known
+  // residuals").
   //
   // Two more pins, both measured (docs/EXTENSION.md, "Measurements", 20
   // and 21). Each integrity an inline import map gives: the browser takes
@@ -1235,7 +1277,34 @@ function unverifiableSubresource(servedPath, body) {
     if (page.why) throw new Error(page.why);
     const sources = async pins => [...new Set(await Promise.all(pins.map(p => typeof p === 'string' ? p : sha256Source(p.text))))].join(' ') || "'none'";
     const scripts = [...page.scripts, ...page.maps.flatMap(mapIntegrity)];
-    return 'script-src ' + await sources(scripts) + '; style-src ' + await sources([EMPTY_STYLE, ...page.styles]) + "; object-src 'none'; frame-src 'none'; base-uri 'none'";
+    return 'script-src ' + await sources(scripts) + '; style-src ' + await sources([EMPTY_STYLE, ...page.styles]) + "; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'";
+  }
+
+  // Where a page's leading white space, comments and doctype end: the
+  // offset at which markup put into the text comes before everything of
+  // the page's that makes an element, and after its doctype (before it,
+  // the page would be read in quirks mode). Comments end where the walk
+  // ends them (commentEnd): the parser also ends one at an opener
+  // followed by `>` or `->`, and at `--!>`, and a reading that waits for
+  // `-->` takes the markup after such an end for more comment. One that
+  // never ends runs to the end of the text, and the offset is where it
+  // opens. A caller that writes there still checks where the parser put
+  // what it wrote (the loader does).
+  function pageLead(text) {
+    const hay = text.replace(/[A-Z]/g, c => c.toLowerCase());
+    let i = 0;
+    for (;;) {
+      while (i < hay.length && isWs(hay[i])) i++;
+      if (!hay.startsWith('\x3c!--', i)) break;
+      const end = commentEnd(hay, i);
+      if (end === -1) return i;
+      i = end;
+    }
+    if (hay.startsWith('<!doctype', i)) {
+      const gt = hay.indexOf('>', i);
+      if (gt !== -1) i = gt + 1;
+    }
+    return i;
   }
 
   // The site's page on a canister's raw gateway host.
@@ -1340,6 +1409,6 @@ function unverifiableSubresource(servedPath, body) {
     return out;
   }
 
-  return { verify, derivePolicy, readCanisterState, readSiteHost, checkBackends, DEFAULTS, VERSION };
+  return { verify, derivePolicy, pageLead, readCanisterState, readSiteHost, checkBackends, DEFAULTS, VERSION };
 })();
 // === end core ===

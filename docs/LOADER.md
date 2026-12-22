@@ -238,6 +238,17 @@ VERIFIED.md): it runs a page only under the policy it pinned, written
 ahead of the page as a meta CSP, and refuses a page it has no policy
 for; and a registry record read through the RPC endpoint is read only
 once the endpoint says it is on the pinned chain.
+That loader finds where to write the policy by a reading of comments
+the browser's parser does not share: it takes a comment to end only at
+`-->`, where the parser also ends one at an opener followed by `>` or
+`->`, and at `--!>`. A page that begins with such a comment and then
+markup has the policy written into its body, where a browser ignores
+it, and runs with none (the audit of 2026-12-21; the page is still the
+recorded one, checked, but markup put into it later is not held). The
+file in this repo since core 1.5.0 reads comments as the core's walk
+does (`pageLead`), and parses the text it is about to write and runs it
+only if the `<base>` and the policy are the first two elements of its
+`<head>`, as written. It is not on chain until the next record here.
 
 | Date | Commit | sha256 of loader/index.html | Registry tx |
 |---|---|---|---|

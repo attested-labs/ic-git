@@ -11,11 +11,18 @@
 //     port), and with Chrome's `headers` the policy, type and stripped
 //     headers of a pinned domain, and its calls to the IC's API blocked
 //     but what a tab's rules open; never the host itself, nor another;
-//   - learning a canister: a site host is known from then on, stored, its
-//     rules and content scripts made, its service workers and cookies
-//     cleared; one that is not one is not read again for an hour, and one
-//     that could not be read is; and reading the known ones again forgets
-//     one the git canister no longer controls alone;
+//   - learning a canister: read with the worker's registry options (the
+//     module record is read as every record is); a site host is known
+//     from then on, stored, its rules and content scripts made, and what
+//     its origin kept from before removed, once: its open tabs loaded
+//     again, then its service workers, cookies and storage, never again
+//     after, across a worker's restart too; a host a package before this
+//     one learned is cleared once as well, and a removal that failed is
+//     tried again; one that is not one is not read again for an hour, and
+//     one that could not be read is, as is one the git canister controls
+//     that runs another module than the recorded one; and reading the
+//     known ones again forgets one the git canister no longer controls
+//     alone, and keeps covered one whose module is not the recorded one;
 //   - each worker's own reading of a URL: Chrome's siteOf and Firefox's
 //     siteOf, held, claims and domainAt;
 //   - the manifests: the permissions, and the shared file loaded first.
@@ -66,12 +73,21 @@ const sets = (r, header) => (r.action.responseHeaders || []).find(h => h.header.
 // A browser API for site-hosts.js: storage.local in `store`, the calls
 // that make rules and scripts recorded.
 function browserApi(store = {}) {
-  const calls = [];
+  const calls = [], reloaded = [];
   let dynamic = [], scripts = [];
   return {
-    calls,
+    calls, reloaded,
+    // The tabs open, by id: { 7: 'https://...' }.
+    open: {},
     get dynamic() { return dynamic; },
     get scripts() { return scripts; },
+    tabs: {
+      async query({ url }) {
+        const prefix = url.replace(/\*$/, '');
+        return Object.entries(this.open || {}).filter(([, u]) => u.startsWith(prefix)).map(([id]) => ({ id: Number(id) }));
+      },
+      async reload(id) { calls.push('reload'); reloaded.push(id); },
+    },
     storage: { local: {
       get: async k => (k in store ? { [k]: structuredClone(store[k]) } : {}),
       set: async o => { Object.assign(store, structuredClone(o)); },
@@ -89,10 +105,11 @@ function browserApi(store = {}) {
 }
 // site-hosts.js, fresh, over `api`, with readSiteHost answering `answer(id)`.
 function siteHosts(api, answer = () => { throw new Error('no read'); }) {
-  const reads = [];
-  const V = { ...Verifier, readSiteHost: async id => { reads.push(id); return answer(id); } };
+  const reads = [], given = [];
+  const V = { ...Verifier, readSiteHost: async (id, options) => { reads.push(id); given.push(options); return answer(id); } };
+  api.tabs.open = api.open;
   const S = new Function('Verifier', 'chrome', 'browser', read('extension/site-hosts.js') + '\nreturn SiteHosts;')(V, api, undefined);
-  return { S, reads };
+  return { S, reads, given };
 }
 const hostAnswer = repo => () => ({ siteHost: true, repo, commit: 'c'.repeat(40), controllers: [Verifier.DEFAULTS.git], checks: [] });
 
@@ -202,15 +219,17 @@ await step('the spellings rule takes the known hosts in groups, so each regular 
   for (const r of rules.filter(r => r.condition.regexFilter)) assert.ok(r.condition.regexFilter.length < 400, 'a regexFilter of ' + r.condition.regexFilter.length + ' characters');
 });
 
-await step('learning a site host: known from then on, stored, its rules and content scripts made, its workers and cookies cleared', async () => {
+await step('learning a site host: read with the worker\'s registry options, known from then on, stored, its rules and content scripts made', async () => {
   const store = {};
   const api = browserApi(store);
-  const { S, reads } = siteHosts(api, hostAnswer('web'));
+  const { S, reads, given } = siteHosts(api, hostAnswer('web'));
   const cleared = [];
-  S.setup({ headers: true, scripts: [{ id: 'a', js: ['main.js'], world: 'MAIN' }, { id: 'b', js: ['content.js'] }], clear: async o => { cleared.push(o); } });
+  const OPTIONS = { provider: {}, providerOnly: true, providerName: 'two RPCs' };
+  S.setup({ headers: true, scripts: [{ id: 'a', js: ['main.js'], world: 'MAIN' }, { id: 'b', js: ['content.js'] }], clear: async o => { cleared.push(o); }, options: () => OPTIONS });
   const [one, two] = await Promise.all([S.learn(ID), S.learn(ID)]);
   assert.ok(one && two);
   assert.deepEqual(reads, [ID], 'two pages at once read it twice');
+  assert.deepEqual(given, [OPTIONS], 'the canister was not read with the worker\'s registry options: its module record would be read through one endpoint');
   assert.equal(store.siteHosts[ID].repo, 'web');
   assert.ok(S.covers('https://' + ID + '.icp0.io/x'));
   assert.deepEqual(cleared, ['https://' + ID + '.icp0.io']);
@@ -229,6 +248,56 @@ await step('learning a site host: known from then on, stored, its rules and cont
   assert.ok(again.S.covers('https://' + OTHER + '.icp0.io/') && again.reads.length === 0);
 });
 
+await step('what a site host\'s origin kept from before it was covered is removed once, after its rules are made and its open tabs loaded again; never again after', async () => {
+  const store = {};
+  const api = browserApi(store);
+  api.open[7] = 'https://' + ID + '.icp0.io/app';
+  api.open[8] = 'https://' + OTHER + '.icp0.io/';
+  api.open[9] = 'https://example.com/';
+  const { S } = siteHosts(api, hostAnswer('web'));
+  const cleared = [];
+  const clear = async o => { api.calls.push('clear'); cleared.push(o); };
+  S.setup({ headers: true, clear });
+  assert.ok(await S.learn(ID));
+  assert.deepEqual(cleared, ['https://' + ID + '.icp0.io'], 'its storage was not removed when it was first covered');
+  assert.deepEqual(api.reloaded, [7], 'a tab open at the origin, which may hold an unchecked page, was not loaded again (or another tab was)');
+  assert.deepEqual(api.calls.filter(c => c !== 'scripts'), ['rules', 'reload', 'clear'], 'the removal did not come after the rules and the reload');
+  assert.equal(store.siteHosts[ID].cleared, true, 'that it was removed is not kept');
+  // Later: the rules made again (a start, an update), another host learned,
+  // the known ones read again. What the checked page kept since is its
+  // user's, and stays.
+  await S.cover();
+  await S.learn(ID);
+  await S.learn(OTHER);
+  await S.reread();
+  assert.deepEqual(cleared, ['https://' + ID + '.icp0.io', 'https://' + OTHER + '.icp0.io'], 'a known host\'s storage was removed again');
+  // And by a worker started again, from what storage holds.
+  const again = siteHosts(api, hostAnswer('web'));
+  const later = [];
+  again.S.setup({ headers: true, clear: async o => { later.push(o); } });
+  await again.S.cover();
+  await again.S.learn(ID);
+  assert.deepEqual(later, [], 'a worker started again removed a known host\'s storage');
+});
+
+await step('a site host a package before this one learned, its storage never removed, is cleared once at the next start; a removal that failed is tried again', async () => {
+  const store = { siteHosts: { [ID]: { repo: 'web', since: 1 }, [OTHER]: { repo: 'app', since: 1, cleared: true } } };
+  const api = browserApi(store);
+  const { S } = siteHosts(api);
+  const cleared = [];
+  let fail = true;
+  S.setup({ headers: true, clear: async o => { cleared.push(o); if (fail) throw new Error('not removed'); } });
+  await S.cover();
+  assert.deepEqual(cleared, ['https://' + ID + '.icp0.io'], 'only the host never cleared');
+  assert.ok(!store.siteHosts[ID].cleared, 'a removal that failed was taken for done');
+  fail = false;
+  await S.cover();
+  await S.cover();
+  assert.deepEqual(cleared, ['https://' + ID + '.icp0.io', 'https://' + ID + '.icp0.io'], 'tried again once, then never');
+  assert.equal(store.siteHosts[ID].cleared, true);
+  assert.equal(store.siteHosts[ID].repo, 'web');
+});
+
 await step('a canister that is not one is not read again for an hour; one that could not be read is read at the next page', async () => {
   let answer = () => ({ siteHost: false, controllers: ['aaaaa-aa'], checks: [] });
   const api = browserApi();
@@ -242,26 +311,42 @@ await step('a canister that is not one is not read again for an hour; one that c
   assert.equal(await S.learn(OTHER), false);
   answer = hostAnswer('web');
   assert.equal(await S.learn(OTHER), true, 'an unreadable canister was not read again');
-  // Controlled by the git canister alone, but no site host's answer: read
-  // again too (a release under way, a host turned on just now).
-  answer = () => ({ siteHost: false, controllers: [Verifier.DEFAULTS.git], checks: [] });
+  // Controlled by the git canister alone, but no site host by the core's
+  // reading: it runs another module than the recorded one (a canister
+  // handed to the git canister, or a release under way), or gave no site
+  // host's answer (one turned on just now). Not known, nothing made for
+  // it, and read again at the next page.
+  answer = () => ({ siteHost: false, controllers: [Verifier.DEFAULTS.git], checks: [{ id: 'H1', ok: true }, { id: 'H0', ok: false }] });
   const third = 'qoctq-giaaa-aaaaa-aaaea-cai';
+  const before = api.calls.length;
   assert.equal(await S.learn(third), false);
+  assert.ok(!S.covers('https://' + third + '.icp0.io/'), 'a canister running another module is covered as a site host');
+  assert.equal(api.calls.length, before, 'rules or scripts made for it');
   answer = hostAnswer('x');
   assert.equal(await S.learn(third), true);
 });
 
-await step('reading the known hosts again forgets one the git canister no longer controls alone, and keeps one that could not be read', async () => {
-  const store = { siteHosts: { [ID]: { repo: 'web', since: 1 }, [OTHER]: { repo: 'app', since: 1 } } };
+await step('reading the known hosts again forgets one the git canister no longer controls alone, and keeps one that could not be read or whose module is not the recorded one', async () => {
+  const third = 'qoctq-giaaa-aaaaa-aaaea-cai';
+  const store = { siteHosts: { [ID]: { repo: 'web', since: 1, cleared: true }, [OTHER]: { repo: 'app', since: 1, cleared: true }, [third]: { repo: 'x', since: 1, cleared: true } } };
   const api = browserApi(store);
-  const { S } = siteHosts(api, id => {
+  const { S, given } = siteHosts(api, id => {
     if (id === ID) return { siteHost: false, controllers: [], checks: [] };
+    // Still the git canister's, but not running the recorded module: a
+    // release under way, or a canister an earlier package took on the two
+    // other checks alone. Covered still, so its page is checked, and
+    // stopped, at every visit.
+    if (id === third) return { siteHost: false, controllers: [Verifier.DEFAULTS.git], checks: [{ id: 'H0', ok: false }] };
     throw new Error('the gateway did not answer');
   });
+  const OPTIONS = { providerOnly: true };
+  S.setup({ options: () => OPTIONS });
   await S.reread();
+  assert.ok(given.length === 3 && given.every(o => o === OPTIONS), 'read without the worker\'s registry options');
   assert.ok(!S.covers('https://' + ID + '.icp0.io/'), 'a deleted host is still covered');
   assert.ok(S.covers('https://' + OTHER + '.icp0.io/'), 'an unreadable host was forgotten');
-  assert.deepEqual(Object.keys(store.siteHosts), [OTHER]);
+  assert.ok(S.covers('https://' + third + '.icp0.io/'), 'a host whose module is not the recorded one was forgotten: its pages would load as any page does');
+  assert.deepEqual(Object.keys(store.siteHosts).sort(), [OTHER, third].sort());
   assert.ok(api.dynamic.length > 0 && api.dynamic.every(r => !JSON.stringify(r).includes(ID)), 'its rules are still there');
 });
 
@@ -291,9 +376,10 @@ await step('Chrome: a known site host\'s root is its site\'s entrypoint, an orig
   assert.ok(!w.own(w.siteOf('https://' + Verifier.DEFAULTS.git + '.raw.icp0.io/site/web/')));
 });
 
-await step('Chrome: the pinned policy at a site host carries no sandbox, and on a host it does', async () => {
+await step('Chrome: the pinned policy at a site host carries no sandbox and is added beside the site\'s own; on a host it has the sandbox and replaces', async () => {
   const src = read('extension/background.js');
-  assert.match(src, /action: set\(isSiteHost\(host\) \? policy : sandboxed\(policy\)\)/);
+  assert.match(src, /action: isSiteHost\(host\) \? csp\('append', policy\) : csp\('set', sandboxed\(policy\)\)/);
+  assert.match(src, /options: \(\) => \(\{ provider: twoRpcs, providerOnly: true, providerName: 'two RPCs' \}\)/);
   assert.match(src, /importScripts\('bls12-381\.js', 'verifier\.js', 'site-hosts\.js'\)/);
   assert.match(src, /chrome\.webRequest\.onHeadersReceived\.addListener\(d => \{[\s\S]*?\}, \{ urls: \['https:\/\/\*\.icp0\.io\/\*'\], types: \['main_frame'\] \}, \['responseHeaders'\]\);/);
 });
@@ -321,6 +407,7 @@ await step('Firefox: the claims listener is the first header listener, so its st
   const first = src.indexOf('browser.webRequest.onHeadersReceived.addListener(');
   assert.ok(src.slice(first).startsWith('browser.webRequest.onHeadersReceived.addListener(d => (claims(d) ? { responseHeaders: inert(d.responseHeaders) } : {}),'), 'another header listener comes first');
   assert.match(src, /if \(await SiteHosts\.learn\(id\)\) \{ claimed\.delete\(d\.tabId\); return \{ redirectUrl: d\.url \}; \}/);
+  assert.match(src, /options: \(\) => \(\{ provider: twoRpcs, providerOnly: true, providerName: 'two RPCs' \}\)/, 'a site host is read without the two endpoints');
 });
 
 await step('the manifests: Chrome asks for icp0.io, webRequest and scripting, Firefox for scripting; both load site-hosts.js before the worker', async () => {
