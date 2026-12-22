@@ -15,7 +15,7 @@ use crate::store::{self, ObjectType, Oid};
 use ic_dev_kit_rs::http::{StreamingCallbackHttpResponse, StreamingCallbackToken};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// HTTP-body bytes per streaming response; margin under the 3 MiB query cap.
 pub const STREAM_CHUNK: usize = 1_500_000;
@@ -116,7 +116,7 @@ fn reachable(
     stop: &BTreeSet<Oid>,
     strict: bool,
 ) -> Result<Vec<(Oid, ObjectType)>, String> {
-    reachable_in(Objects::STORE, roots, stop, strict, &mut |_| Ok(())).and_then(|walked| walked)
+    reachable_in(Objects::STORE, roots, &|oid| stop.contains(oid), strict, &mut |_| Ok(())).and_then(|walked| walked)
 }
 
 /// What a push's checks read objects from (receive::prepare): the pack it
@@ -146,7 +146,7 @@ impl Objects<'_> {
 fn reachable_in(
     objects: Objects,
     roots: &[Oid],
-    stop: &BTreeSet<Oid>,
+    stop: &dyn Fn(&Oid) -> bool,
     strict: bool,
     work: &mut store::Work,
 ) -> Result<Result<Vec<(Oid, ObjectType)>, String>, String> {
@@ -154,9 +154,13 @@ fn reachable_in(
     let mut out = Vec::new();
     let mut queue: VecDeque<Oid> = roots.iter().copied().collect();
     while let Some(oid) = queue.pop_front() {
-        if visited.contains(&oid) || stop.contains(&oid) {
+        if visited.contains(&oid) || stop(&oid) {
             continue;
         }
+        // Asked before the read as after it: a value is read whole (the
+        // store has no read of part of one), so the meter hears of the
+        // read before this one is begun.
+        work(0)?;
         let Some(stored) = objects.get(&oid) else {
             if strict {
                 return Ok(Err(format!("missing object {}", store::oid_hex(&oid))));
@@ -192,27 +196,30 @@ pub fn closure(wants: &[Oid], haves: &[Oid]) -> Result<Vec<(Oid, ObjectType)>, S
     reachable(wants, &have_set, true)
 }
 
-/// The commits and tags within reach of `tips`, and the tips themselves:
-/// the history a push's connectivity check may stop at (`connected_in`).
+/// The commits and tags within reach of `tips`, and the tips themselves,
+/// each with the type it is stored as: the history a push's connectivity
+/// check may stop at (`connected_in`). The type is kept because the walk
+/// has it in hand: a push that sets a branch to one of these learns that
+/// it is a commit from here, and reads no value again to learn it
+/// (receive.rs `check_one`).
 /// No tree and no blob is read. Whatever a ref reaches was whole when the
 /// ref was set, and nothing is ever taken out of the store, so reaching
 /// one of these is reaching objects that are all there. A tip the store
 /// does not hold is skipped. Metered as `reachable_in` is: this is a walk
 /// of the repo's whole history, at every push that sets a ref.
-pub fn history_in(objects: Objects, tips: &[Oid], work: &mut store::Work) -> Result<BTreeSet<Oid>, String> {
-    let mut seen: BTreeSet<Oid> = BTreeSet::new();
+pub fn history_in(objects: Objects, tips: &[Oid], work: &mut store::Work) -> Result<BTreeMap<Oid, ObjectType>, String> {
+    let mut seen: BTreeMap<Oid, ObjectType> = BTreeMap::new();
     let mut queue: Vec<Oid> = tips.to_vec();
     while let Some(oid) = queue.pop() {
-        if !seen.insert(oid) {
+        if seen.contains_key(&oid) {
             continue;
         }
+        work(0)?;
         // The type is read off the stored value: a tree or a blob a ref
         // or a tag names is not inflated to learn it is neither.
-        let Some(stored) = objects.get(&oid) else {
-            seen.remove(&oid);
-            continue;
-        };
+        let Some(stored) = objects.get(&oid) else { continue };
         work(stored.zlib().len())?;
+        seen.insert(oid, stored.object_type);
         match stored.object_type {
             ObjectType::Commit => {
                 if let Ok(refs) = object::commit_refs(&stored.content_metered(work)?) {
@@ -229,24 +236,25 @@ pub fn history_in(objects: Objects, tips: &[Oid], work: &mut store::Work) -> Res
 /// Is everything `new` reaches in `objects`? The walk stops at `known`,
 /// objects already shown to be whole, and on success adds what it
 /// visited to them: a push's commands share one `known`, so each walks
-/// only what the ones before it did not. `Err` and `Ok(Err)` as for
+/// only what the ones before it did not, and a tip one of them walked is
+/// not read again, by this or for its type. `Err` and `Ok(Err)` as for
 /// `reachable_in`.
-pub fn connected_in(objects: Objects, new: &Oid, known: &mut BTreeSet<Oid>, work: &mut store::Work) -> Result<Result<(), String>, String> {
-    let visited = match reachable_in(objects, &[*new], known, true, work)? {
+pub fn connected_in(objects: Objects, new: &Oid, known: &mut BTreeMap<Oid, ObjectType>, work: &mut store::Work) -> Result<Result<(), String>, String> {
+    let visited = match reachable_in(objects, &[*new], &|oid| known.contains_key(oid), true, work)? {
         Ok(visited) => visited,
         Err(e) => return Ok(Err(e)),
     };
-    known.extend(visited.into_iter().map(|(oid, _)| oid));
+    known.extend(visited);
     Ok(Ok(()))
 }
 
 #[cfg(test)]
-fn history(tips: &[Oid]) -> BTreeSet<Oid> {
+fn history(tips: &[Oid]) -> BTreeMap<Oid, ObjectType> {
     history_in(Objects::STORE, tips, &mut |_| Ok(())).unwrap()
 }
 
 #[cfg(test)]
-fn connected(new: &Oid, known: &mut BTreeSet<Oid>) -> Result<(), String> {
+fn connected(new: &Oid, known: &mut BTreeMap<Oid, ObjectType>) -> Result<(), String> {
     connected_in(Objects::STORE, new, known, &mut |_| Ok(())).and_then(|c| c)
 }
 
@@ -1362,13 +1370,13 @@ mod tests {
         // tree or blob, and a tip the store does not hold is not in it.
         let tag = store::put_object(ObjectType::Tag, format!("object {}\ntype commit\ntag v\n", store::oid_hex(&commit)).as_bytes());
         let absent = Oid::try_from([9u8; 20].as_slice()).unwrap();
-        assert_eq!(history(&[tag, absent]), BTreeSet::from([tag, commit]));
+        assert_eq!(history(&[tag, absent]), BTreeMap::from([(tag, ObjectType::Tag), (commit, ObjectType::Commit)]));
         // A walk from the commit stops there at once; from nothing known
         // it visits the three, and they are known after.
         let mut known = history(&[tag]);
         connected(&commit, &mut known).unwrap();
         assert_eq!(known.len(), 2);
-        let mut known = BTreeSet::new();
+        let mut known = BTreeMap::new();
         connected(&commit, &mut known).unwrap();
         assert_eq!(known.len(), 3);
 

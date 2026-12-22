@@ -1787,6 +1787,12 @@ pub fn serve_at_domain_chunk(repo: &str, path: &str, chunk: usize) -> HttpRespon
     if crate::certify::too_large_at_domains(repo) {
         return too_large(repo);
     }
+    // A file of the site where a canister answers for itself is no page
+    // at a domain (certify.rs `advance` makes it no entry there): the
+    // site's miss, which is what is certified for the path.
+    if ic_git_serve::host::reserved(path) {
+        return miss(repo);
+    }
     serve_chunk(repo, path, chunk)
 }
 

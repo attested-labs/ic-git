@@ -1101,7 +1101,17 @@ fn advance(s: &mut State, work: &mut Work, meter: &Meter) -> bool {
                     s.chunks.entry(url).or_default().push(cs.clone());
                 }
             }
-            if work.hosts.is_empty() {
+            // At a domain, no entry for a file where a canister answers
+            // for itself (`ic_git_serve::host::reserved`): the domains
+            // file is this canister's own answer on every host
+            // (`domains_entry`), and `/.well-known/ic-git-site` is where a
+            // verifier reads which repo and commit a site host serves,
+            // which no site's file says. Until 2026-12 a site's file at
+            // either had a leaf at the path for its domain's Host, which
+            // a replica that lies could show there in place of the
+            // canister's. Under `/site/<repo>/` the file is a page as any
+            // other: nothing of the canister's is answered there.
+            if work.hosts.is_empty() || ic_git_serve::host::reserved(sub) {
                 continue;
             }
             set_expression(&mut res, if i == 0 { full_text() } else { chunk_text() });
@@ -2838,6 +2848,68 @@ mod tests {
         site::set_domains("web", vec![], vec![]).unwrap();
         assert!(proves("/api/repos", &["http_expr", "<*>"]));
         assert!(STATE.with(|s| s.borrow().shadow.is_empty()));
+    }
+
+    /// A site's file where a canister answers for itself
+    /// (`/.well-known/ic-domains`, `/.well-known/ic-git-site`) has no
+    /// entry at the site's domains: the domains file there is the
+    /// canister's alone, and the other path is the site's miss. Until
+    /// 2026-12 the file had a leaf at each for the domain's Host (an
+    /// audit medium, found at the site hosts). Under `/site/<repo>/` it
+    /// is a page as any other.
+    #[test]
+    fn a_sites_file_has_no_entry_where_a_canister_answers_for_itself() {
+        store::create_repo("web").unwrap();
+        crate::mirror::ungated_for_tests("web");
+        let index = store::put_object(ObjectType::Blob, b"<h1>web</h1>");
+        let claim = store::put_object(ObjectType::Blob, br#"{"repo":"other","commit":"1111111111111111111111111111111111111111"}"#);
+        let listed = store::put_object(ObjectType::Blob, b"victim.example\n");
+        let known = tree(&[("100644", "ic-domains", &listed), ("100644", "ic-git-site", &claim), ("100644", "other.txt", &index)]);
+        let root_tree = tree(&[("40000", ".well-known", &known), ("100644", "index.html", &index)]);
+        commit("web", &root_tree);
+        site::set_config("web", String::new()).unwrap();
+        rebuild();
+        site::set_domains("web", vec!["app.example".into()], vec!["app.example".into()]).unwrap();
+        let in_tree = |path: &HttpCertificationPath, c: &HttpCertification| {
+            let before = held().0;
+            insert(path, c);
+            let there = held().0 == before;
+            if !there {
+                delete(path, c);
+            }
+            there
+        };
+        // The file as `serve` answers it, certified as a domain's page is.
+        let as_page = |sub: &str, method: &str| {
+            let mut res = site::serve("web", sub);
+            set_expression(&mut res, full_text());
+            let hash = Some(Sha256::digest(&res.body).into());
+            certify_full(method, &domain_url(sub), "app.example", &res, hash).unwrap()
+        };
+        for method in METHODS {
+            // A page of the site beside them is certified at the domain.
+            assert!(in_tree(&exact_path("/.well-known/other.txt"), &as_page(".well-known/other.txt", method)));
+            assert!(served_at_domain_as_certified("web", "app.example", method, ".well-known/other.txt"));
+            for sub in [".well-known/ic-domains", ".well-known/ic-git-site"] {
+                assert!(!in_tree(&exact_path(&domain_url(sub)), &as_page(sub, method)), "{method} {sub}");
+                assert!(STATE.with(|s| !s.borrow().domains["web"].exact.contains_key(&("app.example".to_string(), method.to_string(), domain_url(sub)))), "{sub}");
+            }
+            // What the domain answers at the other path is its miss, as
+            // certified; the domains file is the canister's, on every host.
+            assert!(served_at_domain_as_certified("web", "app.example", method, ".well-known/ic-git-site"));
+            assert_eq!(site::serve_at_domain("web", ".well-known/ic-git-site").status_code, 404);
+            assert_eq!(kind_at(DOMAINS_URL, Some("app.example"), method), Kind::Response);
+        }
+        assert_eq!(certify(&site::domains_response(), None), Some(entry(DOMAINS_URL, Some("app.example"), "GET").1));
+        // What goes to a site host of the site: its pages but those two,
+        // which the host answers itself (site_hosts.rs `pages`).
+        let (_, sent) = crate::site_hosts::pages("web").unwrap().expect("a commit is served");
+        let urls: Vec<&str> = sent.iter().map(|p| p.url.as_str()).collect();
+        assert_eq!(urls, ["", ".well-known/other.txt", "index.html"]);
+        // Under /site/web/ at the canister host the files are pages.
+        assert!(served_as_certified("/site/web/.well-known/ic-git-site"));
+        assert!(served_as_certified("/site/web/.well-known/ic-domains"));
+        site::set_domains("web", vec![], vec![]).unwrap();
     }
 
     /// A site with more pages than are certified at its domains

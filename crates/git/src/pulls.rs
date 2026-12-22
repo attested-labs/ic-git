@@ -52,6 +52,14 @@ pub const PUSH_WALK: usize = 2_000;
 /// Commits `open` loads at most to see that the head is not in the base
 /// already, and a read to say whether it is.
 pub const READ_WALK: usize = 2_000;
+/// The most bytes of stored commits one such walk reads, the commit that
+/// passes it included. A commit's stored value is read whole to reach its
+/// parent lines (the store has no read of part of a value), and one may
+/// be as large as an object goes (64 MiB of message): 2,000 of ordinary
+/// size are under a megabyte, and 2,000 of the largest would be more
+/// than a message can read. The push's look runs after its charge,
+/// unmetered, so this bounds it whatever the commits hold.
+pub const WALK_BYTES: u64 = 64 << 20;
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum PullState {
@@ -182,12 +190,48 @@ fn check_text(what: &str, text: &str, max: usize, lines: bool) -> Result<(), Str
     Ok(())
 }
 
+/// What one look at a repo's history has read and may still read: each
+/// commit's parents, kept so that the walks from several bases of one
+/// push read a commit they share once, and the bounds on what is read
+/// (`PUSH_WALK` or `READ_WALK` commits, `WALK_BYTES`). Until 2026-12 each
+/// base's walk read its commits afresh, so a hundred requests into a
+/// hundred bases over one history read that history a hundred times.
+struct Reach {
+    parents: BTreeMap<Oid, Vec<Oid>>,
+    commits: usize,
+    bytes: u64,
+}
+
+impl Reach {
+    fn within(commits: usize) -> Reach {
+        Reach { parents: BTreeMap::new(), commits, bytes: 0 }
+    }
+
+    /// The parents of `at`, read off its first lines (none for what is no
+    /// commit, or is not held). `None` when it has not been read and the
+    /// bounds let no more be.
+    fn parents_of(&mut self, at: &Oid) -> Option<&[Oid]> {
+        if !self.parents.contains_key(at) {
+            if self.commits == 0 || self.bytes >= WALK_BYTES {
+                return None;
+            }
+            self.commits -= 1;
+            let stored = store::get_object_stored(at);
+            self.bytes += stored.as_ref().map_or(0, |s| s.zlib().len() as u64);
+            let parents = stored.filter(|s| s.object_type == ObjectType::Commit).and_then(|s| s.parents()).unwrap_or_default();
+            self.parents.insert(*at, parents);
+        }
+        self.parents.get(at).map(Vec::as_slice)
+    }
+}
+
 /// The commits among `targets` in `from`'s history, `from` itself
 /// included: every parent, nearest first, a commit's parents read off its
-/// first lines. Each commit loaded takes one from `budget`; the second
-/// answer is whether the walk ended with its question answered (every
-/// target found, or the history read through) rather than at the bound.
-fn reached(from: Oid, targets: &BTreeSet<Oid>, budget: &mut usize) -> (BTreeSet<Oid>, bool) {
+/// first lines. Each commit read takes from `reach`'s bounds, and one it
+/// has read already takes nothing; the second answer is whether the walk
+/// ended with its question answered (every target found, or the history
+/// read through) rather than at a bound.
+fn reached(from: Oid, targets: &BTreeSet<Oid>, reach: &mut Reach) -> (BTreeSet<Oid>, bool) {
     let mut found = BTreeSet::new();
     let mut queue: VecDeque<Oid> = [from].into();
     let mut seen: BTreeSet<Oid> = BTreeSet::new();
@@ -201,12 +245,9 @@ fn reached(from: Oid, targets: &BTreeSet<Oid>, budget: &mut usize) -> (BTreeSet<
         if !seen.insert(at) {
             continue;
         }
-        if *budget == 0 {
-            return (found, false);
-        }
-        *budget -= 1;
-        if let Some(s) = store::get_object_stored(&at).filter(|s| s.object_type == ObjectType::Commit) {
-            queue.extend(s.parents().unwrap_or_default());
+        match reach.parents_of(&at) {
+            Some(parents) => queue.extend(parents.iter().copied()),
+            None => return (found, false),
         }
     }
     (found, true)
@@ -214,8 +255,7 @@ fn reached(from: Oid, targets: &BTreeSet<Oid>, budget: &mut usize) -> (BTreeSet<
 
 /// Is `head` in `base`'s history? None where `budget` did not answer.
 fn holds(base: Oid, head: Oid, budget: usize) -> Option<bool> {
-    let mut budget = budget;
-    let (found, whole) = reached(base, &[head].into(), &mut budget);
+    let (found, whole) = reached(base, &[head].into(), &mut Reach::within(budget));
     match (found.contains(&head), whole) {
         (true, _) => Some(true),
         (false, true) => Some(false),
@@ -316,8 +356,9 @@ pub fn close(repo: &str, id: u64, who: Principal, now: u64) -> Result<(), String
 
 /// A push moved `moved` (full ref names) in `repo`: note where the heads
 /// of its open requests are now, and mark merged each request whose base
-/// has come to hold its head. Bounded by `PUSH_WALK` commits over every
-/// base looked at; a repo with no open request costs one read.
+/// has come to hold its head. Bounded by `PUSH_WALK` commits and
+/// `WALK_BYTES` of them over every base looked at, a commit the bases
+/// share read once; a repo with no open request costs one read.
 pub fn pushed(repo: &str, moved: &[String], now: u64) {
     pushed_within(repo, moved, now, PUSH_WALK)
 }
@@ -341,11 +382,11 @@ fn pushed_within(repo: &str, moved: &[String], now: u64, walk: usize) {
             bases.entry(o.base.clone()).or_default().insert(tip);
         }
     }
-    let mut budget = walk;
+    let mut reach = Reach::within(walk);
     let mut merged: Vec<(u64, PullState)> = Vec::new();
     for (base, tips) in &bases {
         let Some(base_tip) = tip_of(repo, base) else { continue };
-        let (found, _) = reached(base_tip, tips, &mut budget);
+        let (found, _) = reached(base_tip, tips, &mut reach);
         for o in ix.open.iter().filter(|o| o.base == *base && (touched(&o.head) || touched(&o.base))) {
             if store::parse_oid(&o.tip).is_ok_and(|t| found.contains(&t)) {
                 let state = PullState::Merged { commit: store::oid_hex(&base_tip), head: o.tip.clone(), at_ns: now };
@@ -581,6 +622,50 @@ mod tests {
         // A later push with room marks it.
         pushed(repo, &moved(&["main"]), 3);
         assert!(matches!(get(repo, id).unwrap().pull.state, PullState::Merged { .. }));
+    }
+
+    /// A push that moves several bases over one history reads that
+    /// history once, not once a base, and no walk reads more than
+    /// `WALK_BYTES` of commits (an audit low, 2026-12: the look runs
+    /// after the push's charge, where nothing is metered).
+    #[test]
+    fn the_bases_of_one_push_share_what_is_read() {
+        let repo = "pulls-shared";
+        let (root, _) = seed(repo);
+        let mut tip = root;
+        for n in 0..40 {
+            tip = commit(repo, &format!("line-{n}-{}", "x".repeat(300)), Some(tip));
+        }
+        let mut names = vec!["main".to_string()];
+        store::set_ref(repo, "refs/heads/main", tip).unwrap();
+        // Ten bases a commit apart on the one line, each with a request
+        // whose head no base holds: every walk reads to the root.
+        for n in 0..10 {
+            let (base, side) = (commit(repo, &format!("base-{n}"), Some(tip)), commit(repo, &format!("side-{n}"), Some(root)));
+            store::set_ref(repo, &format!("refs/heads/base-{n}"), base).unwrap();
+            store::set_ref(repo, &format!("refs/heads/side-{n}"), side).unwrap();
+            open(repo, alice(), &format!("side-{n}"), &format!("base-{n}"), "t", "", 1).unwrap();
+            names.push(format!("base-{n}"));
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let before = store::loaded_for_tests();
+        let (_, whole) = reached(tip, &[Oid::try_from([9u8; 20].as_slice()).unwrap()].into(), &mut Reach::within(PUSH_WALK));
+        let once = store::loaded_for_tests() - before;
+        assert!(whole && once > 0);
+        let before = store::loaded_for_tests();
+        pushed(repo, &moved(&names), 2);
+        let all = store::loaded_for_tests() - before;
+        assert!(all < 2 * once, "ten bases read {all} bytes, one reads {once}");
+        assert_eq!(list(repo, true, 0, 50).total, 10);
+
+        // The bound in bytes: a walk that has read it reads no more, and
+        // gives no answer rather than a wrong one.
+        let mut reach = Reach::within(PUSH_WALK);
+        reach.bytes = WALK_BYTES - 1;
+        assert!(reach.parents_of(&tip).is_some(), "the commit that passes the bound is read");
+        assert!(reach.bytes >= WALK_BYTES);
+        let (found, whole) = reached(tip, &[root].into(), &mut reach);
+        assert!(found.is_empty() && !whole);
     }
 
     #[test]

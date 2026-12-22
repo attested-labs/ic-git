@@ -409,6 +409,21 @@ one push adding more than that to a ref is pushed in steps). Until
 naming a thousand refs, charged as the few kilobytes it is, was a
 thousand walks of the repo.
 
+A push sets or deletes at most 500 refs (receive.rs `MAX_COMMANDS`); one
+that names more is refused where it is read, and a mirror of a repo with
+more branches and tags than that is pushed in several. Every command is
+asked of the read's meter before anything is read for it, and a tip is
+read once however many commands name it: the type a branch's tip must
+have (a commit) is the one the connectivity walk read it as. Until
+2026-12 each command naming a branch read its tip's whole stored value
+again to learn that type, and a command whose tip an earlier one had
+walked never reached the meter: a few kilobytes naming hundreds of new
+branches at one large commit read it hundreds of times over, uncounted,
+and could run the message to its limit before the charge (an audit
+high). The store reads a value whole or not at all (ic-stable-structures
+0.7 has no read of part of one), so what a walk has read is kept rather
+than read again.
+
 A submodule is pushed as git pushes it: its entry in a tree names a
 commit of another repo, which is not asked for in the push and not sent
 in a fetch (`git clone --recurse-submodules` fetches it from the URL in
@@ -860,7 +875,7 @@ What each asks is its first pkt-line, followed by a flush and a payload:
 | none (a flush) | a pack | none: the pack's objects are stored, no ref moves |
 | `ic-have` | up to 50,000 object ids, 20 bytes each | `ic-have <n> <hex>`: bit i (low bit first) is set when the store lacks the i-th |
 | `ic-part <oid> <type> <size> <offset>` | the object's content from `offset` | `ic-part <oid> held <n>`, or `stored` once the last part is in |
-| `ic-stage <tip>` | none | `ic-stage <tip> staged`, `walking <seen> <queued>`, or `missing <oid> ...` |
+| `ic-stage <tip>` | none | `ic-stage <tip> staged`, `walking <seen> <queued>`, `missing <oid> ...`, or `refused: <why>` |
 
 A part follows the last one held, or starts the object afresh at offset
 0; any other offset is refused, naming what is held. The last part's
@@ -888,10 +903,40 @@ the refs. The ref moves by that push alone, with every check a push has:
 fast-forward, signing, the deploy branch, votes. A push that sets a ref
 to a staged tip unstages it.
 
-Caps: parts of at most 64 MiB a repo and 256 MiB in all; at most 8
-walks in progress, holding at most 4 million objects between them; at
-most 8 staged tips a repo (staging a ninth drops the oldest); parts and
-walks dropped after an hour without a request, staged tips after a day.
+Caps, each for a repo and for the canister (upload.rs):
+
+| What | A repo | The canister |
+|---|---|---|
+| Parts held | 64 MiB (`PARTS_PER_REPO`) | 256 MiB (`PARTS_HELD`) |
+| Walks in progress | 2 (`WALKS_PER_REPO`) | 8 (`WALKS`) |
+| Objects the walks hold as seen | 2 million (`WALK_OBJECTS_PER_REPO`) | 4 million (`WALK_OBJECTS`) |
+| Staged tips | 8 (`STAGED_PER_REPO`; a ninth drops the oldest) | |
+
+What is the canister's is shared, so none of it is kept by asking for
+it. A walk is kept an hour from when it last walked an object, and an
+object's parts an hour from when the last was added (`IDLE_NS`): a step
+that finds the same objects missing renews nothing. `ic-stage` of a tip
+the store does not hold is answered (`missing <tip>`) and no walk is
+kept for it. Within a repo the walk asked for now wins: a third walk, or
+walks past the repo's 2 million objects, put out the repo's own walk
+that has gone longest without walking. Across repos, when the eight
+walks or their 4 million objects are taken, a walk that has walked
+nothing for five minutes (`YIELD_NS`) gives way to the one that asks,
+the longest idle first, and parts with none added for five minutes give
+way the same when the 256 MiB are taken; a walk or parts that are
+moving are not put out, and the newcomer is told to try again in a few
+minutes (the tool waits and does). A walk put out starts over when it
+is next asked for, at the price of its steps; a tip that reaches more
+than 2 million objects beyond what the repo's refs reach is staged in
+two goes, an earlier commit pushed first. Until 2026-12 the eight walks
+were anyone's and were kept an hour from each request, so one writer of
+one repo held them all with eight requests an hour naming ids nothing
+holds, and no other repo could stage a tip (an audit medium). What
+remains: whoever pays for requests that keep eight walks moving (a new
+object and a step each, every five minutes, from four repos) holds the
+slots for as long as they pay (SECURITY.md, "Known residuals").
+
+Staged tips are dropped after a day.
 All of it is heap state: an upgrade drops it, and the tool, run again,
 stages afresh and sends again the parts of an object not yet stored.
 Objects stored stay stored, as a push's do when its commands are
@@ -974,8 +1019,10 @@ The bounds are the repo's. At most 100 requests are open at once, and
 one for a pair of branches. The merged and closed ones are kept, the
 newest 100; the oldest is dropped as another finishes, and ids are not
 used again. A push looks for merged requests only when it moved the head
-or the base of an open one, from each such base's tip, 2000 commits at
-most for the whole push, read by their first lines. A request whose
+or the base of an open one, from each such base's tip, 2000 commits
+and 64 MiB of them at most for the whole push (`PUSH_WALK`,
+`WALK_BYTES`), a commit the bases share read once, each read by its
+first lines. A request whose
 merge lies further back than that stays open until a later push to
 either branch; its page says the base already holds the head
 (`head_in_base`, from a walk of the read's own, 2000 commits at most, the compare view's bound).
@@ -1257,17 +1304,28 @@ The git canister makes and keeps it:
 - **Serve.** As `/site/<repo>/` does, chunks and the `200.html` fallback
   included (section "Large files and deep links"), each answer certified,
   plus `/.well-known/ic-git-site`: `{"repo", "commit", "git_canister"}`,
-  certified, which says what it serves and who copied it. A `_headers`
+  certified, which says what it serves and who copied it. That path and
+  `/.well-known/ic-domains` are the host's own answers: a file the
+  commit has at either, or under either, is no page of the site at a
+  host. The git canister does not send it and the host leaves it out of
+  what it serves and certifies, whatever it is sent, so the only
+  certified answers there are the host's. (Until 2026-12 such a file
+  was certified at its path beside the host's answer, where a replica
+  that lies could show it and a verifier read another repo's name: an
+  audit medium. At a site's domains on the git canister the same two
+  paths have no entry of the site's either; under `/site/<repo>/` the
+  files are pages as any other.) A `_headers`
   file at the site's root sets headers by path, in the form static hosts
   use (`/<path>` or `/<prefix>*` on a line, `  Name: value` under it), for
   these names only: `Cache-Control`, `Content-Security-Policy` and its
-  `-Report-Only`, `Permissions-Policy`, `Referrer-Policy`,
-  `X-Frame-Options`, `X-Content-Type-Options`, the three
-  `Cross-Origin-*` policies and `Access-Control-Allow-Origin`. They are
-  certified with the answer. A file out of that form is refused whole,
-  the commit is not served, and the error says why. `_headers` itself is
-  not served. The git canister's `/site/` ignores it: it shares an
-  origin.
+  `-Report-Only`, `Strict-Transport-Security`, `Permissions-Policy`,
+  `Referrer-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, the
+  three `Cross-Origin-*` policies and `Access-Control-Allow-Origin`. They
+  are certified with the answer. A file out of that form is refused
+  whole, the commit is not served, and the error says why. `_headers`
+  itself is not served. The git canister's `/site/` ignores it: it
+  shares an origin. See "A site host's headers" below for what is sent
+  without one and what an app should set.
 - **Upgrade.** After the git canister is upgraded, a timer upgrades each
   site host to the module the new build carries, one at a time, and
   copies its site again if anything changed.
@@ -1313,6 +1371,54 @@ the canister that serves it, and is changed with the move (section
 "Custom domains", "A domain at a site host"). A domain is still the
 site's, held in the git canister's site config: another site takes it
 only with its proof.
+
+**A site host's headers.** Every answer of a site host carries
+`X-Content-Type-Options: nosniff`, certified, whether or not the site
+has a `_headers` (since 2026-12; before, a site that named no headers
+was sent none). A browser then takes a file for what its content type
+says, and the types are by file name (crates/serve `content_type`): a
+script is `.js` or `.mjs`, a stylesheet `.css`. A site that serves
+either under another name sets `X-Content-Type-Options` for that path in
+`_headers` to a value of its own, which replaces the default there.
+Nothing else is sent unasked: the origin is the site's, and what may
+frame it is the site's to say. A default that refused framing would
+break an app that a wallet's own pages frame (Safe loads its apps in a
+frame), so there is none.
+
+An app that signs transactions should say it. A `_headers` to start
+from, at the site's root:
+
+```text
+/*
+  Strict-Transport-Security: max-age=31536000
+  Content-Security-Policy: frame-ancestors 'self'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+```
+
+`frame-ancestors 'self'` keeps every other site from framing the app (a
+page laid over it to steer a signature); an app meant to run inside a
+wallet names that wallet's origin beside `'self'`, for example
+`frame-ancestors 'self' https://app.safe.global`, and no more.
+`Strict-Transport-Security` matters most at a custom domain, where a
+first request may be made in the clear. Add `includeSubDomains` only if
+every name under the domain is served over HTTPS. A gateway may send a
+`Strict-Transport-Security` of its own in place of the site's: the local
+verifying gateway does (`max-age=31536000; includeSubDomains`, dfx
+0.31), at the raw host too, so the site's value is what a reader of the
+canister's own answer sees, and what the IC's boundary nodes send at a
+custom domain is theirs to say. A fuller
+`Content-Security-Policy` (`default-src`, `connect-src` for the RPC and
+API hosts the app calls) is the app's own to write, in the same header.
+
+Write these under `/*`. The answer at a path the site has no file at,
+its `200.html` or its 404, is one answer, certified once at the root
+wildcard for every such path: its headers are the ones the rules give
+`/200.html`, not the ones they give the path asked for. A rule for
+`/app/*` does not reach a deep link under `/app/` that the fallback
+answers, and a rule for `/*` does. A certificate's wildcard entry is a
+single response, so this cannot vary by path; headers that must hold on
+every page of a single-page app belong under `/*`.
 
 The verifier's judgement of a site host is docs/LARGE_SITES.md, leg 4. A copy of the git canister (docs/
 CANISTER_SPLIT.md, step 13) carries no site hosts, which stay the old

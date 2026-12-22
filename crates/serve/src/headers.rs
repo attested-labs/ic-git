@@ -22,13 +22,25 @@
 //! Only the headers in `SETTABLE` may be named: each is certified with
 //! the answers (`SITE_HOST_HEADERS`), and none is one the serving sets
 //! (the content type, the provenance headers, `Content-Range`). A
-//! `Cache-Control` replaces the `no-cache` every answer has otherwise. A
-//! file that names another header, or breaks the form, is refused whole,
-//! with the line that did: a site does not lose a header its author
-//! wrote (its CSP, say) to a typo.
+//! `Cache-Control` replaces the `no-cache` every answer has otherwise,
+//! and an `X-Content-Type-Options` the `nosniff` every answer has
+//! otherwise (`DEFAULTS`). A file that names another header, or breaks
+//! the form, is refused whole, with the line that did: a site does not
+//! lose a header its author wrote (its CSP, say) to a typo.
+//!
+//! Nothing else is sent unasked. A site host's origin is the site's own,
+//! and what frames it, where it may be embedded and how long a browser
+//! holds it to HTTPS are the site's to say: a wallet app is framed by
+//! the wallet's own pages, and a default that refused framing would
+//! break one that is served today. docs/TENANCY.md ("Site hosts") has
+//! the block an app that signs transactions should carry.
 
-/// The headers a site's `_headers` may set.
-pub const SETTABLE: [&str; 11] = [
+/// The headers a site's `_headers` may set. `Strict-Transport-Security`
+/// is the site's to set since 2026-12 (an audit medium: a site at its own
+/// domain could not ask a browser to hold it to HTTPS): it binds the
+/// host it is sent from, which at a site host is the site's alone, the
+/// canister's own name or the site's domain.
+pub const SETTABLE: [&str; 12] = [
     "Cache-Control",
     "Content-Security-Policy",
     "Content-Security-Policy-Report-Only",
@@ -40,12 +52,33 @@ pub const SETTABLE: [&str; 11] = [
     "Cross-Origin-Embedder-Policy",
     "Cross-Origin-Resource-Policy",
     "Access-Control-Allow-Origin",
+    "Strict-Transport-Security",
 ];
+
+/// The headers every answer of a site host carries unless the site's
+/// `_headers` says otherwise for it: `X-Content-Type-Options: nosniff`,
+/// so a browser takes a file for what its content type says and for
+/// nothing else (a file a site's users uploaded, or a JSON answer, is
+/// not run as a script because its bytes look like one). The types are
+/// by file name (`crate::content_type`); a site that serves a script or
+/// a stylesheet under a name with another type names the header for it
+/// in `_headers` with a value of its own. Each is certified
+/// (`SITE_HOST_HEADERS`). Until 2026-12 a site host sent no header a
+/// site had not named.
+pub const DEFAULTS: [(&str, &str); 1] = [("X-Content-Type-Options", "nosniff")];
+
+/// `DEFAULTS` onto an answer, before the site's own (`apply`), which
+/// replace them.
+pub fn defaults(res: &mut ic_dev_kit_rs::http::HttpResponse) {
+    for (name, value) in DEFAULTS {
+        res.headers.push((name.to_string(), value.to_string()));
+    }
+}
 
 /// The response headers a site host's certificates cover: the git
 /// canister's (`crate::cert::CERTIFIED_HEADERS`), and those a site may
 /// set (`SETTABLE`).
-pub const SITE_HOST_HEADERS: [&str; 17] = [
+pub const SITE_HOST_HEADERS: [&str; 18] = [
     "Content-Type",
     "Cache-Control",
     "Location",
@@ -63,6 +96,7 @@ pub const SITE_HOST_HEADERS: [&str; 17] = [
     "Cross-Origin-Embedder-Policy",
     "Cross-Origin-Resource-Policy",
     "Access-Control-Allow-Origin",
+    "Strict-Transport-Security",
 ];
 
 /// The largest `_headers` read.
@@ -184,7 +218,35 @@ mod tests {
         let cc: Vec<_> = res.headers.iter().filter(|(k, _)| k == "Cache-Control").collect();
         assert_eq!(cc.len(), 1, "replaced, not added");
         assert!(SETTABLE.iter().all(|s| SITE_HOST_HEADERS.contains(s)), "what a site sets is certified");
+        assert!(DEFAULTS.iter().all(|(d, _)| SITE_HOST_HEADERS.contains(d) && SETTABLE.contains(d)), "a default is certified, and the site's to replace");
         assert!(crate::cert::CERTIFIED_HEADERS.iter().all(|s| SITE_HOST_HEADERS.contains(s)));
+    }
+
+    /// The headers a site that signs transactions sets (docs/TENANCY.md,
+    /// "Site hosts"): each is one a site may name, HSTS among them since
+    /// 2026-12, and a default gives way to the site's own value.
+    #[test]
+    fn a_site_sets_its_security_headers() {
+        let file = b"/*\n  Strict-Transport-Security: max-age=31536000; includeSubDomains\n  Content-Security-Policy: frame-ancestors 'self' https://app.safe.global\n  Referrer-Policy: no-referrer\n  Permissions-Policy: camera=(), microphone=()\n  Cross-Origin-Opener-Policy: same-origin-allow-popups\n  Cross-Origin-Resource-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless\n  X-Frame-Options: SAMEORIGIN\n/legacy/*\n  x-content-type-options: off\n";
+        let rules = parse(file).unwrap();
+        let hsts = ("Strict-Transport-Security".to_string(), "max-age=31536000; includeSubDomains".to_string());
+        assert_eq!(for_url(&rules, "/index.html")[0], hsts);
+        assert_eq!(for_url(&rules, "/index.html").len(), 8);
+        // An answer has the defaults, and then the site's own over them.
+        let answer = |url: &str| {
+            let mut res = crate::response(200, "text/html", Vec::new());
+            defaults(&mut res);
+            apply(&mut res, &for_url(&rules, url));
+            res.headers
+        };
+        let of = |headers: &[(String, String)], name: &str| headers.iter().filter(|(k, _)| k == name).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        assert_eq!(of(&answer("/index.html"), "X-Content-Type-Options"), ["nosniff"]);
+        assert_eq!(of(&answer("/legacy/old.js"), "X-Content-Type-Options"), ["off"], "replaced, not sent twice");
+        assert_eq!(of(&answer("/legacy/old.js"), "Strict-Transport-Security"), [hsts.1.clone()]);
+        // With no file at all, the defaults are what is sent.
+        let mut bare = crate::response(200, "text/html", Vec::new());
+        defaults(&mut bare);
+        assert_eq!(of(&bare.headers, "X-Content-Type-Options"), ["nosniff"]);
     }
 
     #[test]

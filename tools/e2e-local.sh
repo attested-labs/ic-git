@@ -491,6 +491,14 @@ refuse "  ...and not rejected" "$OUT" 'rejected|missing'
 git clone -q "http://$HOST/e2e-super.git" "$WORK/super-clone" 2>/dev/null || true
 expect "  ...and cloned, the submodule's entry with it" "$(git -C "$WORK/super-clone" ls-tree HEAD vendor/lib 2>&1)" "^160000 commit $SUB"
 expect "  ...a clone git finds whole" "$(git -C "$WORK/super-clone" fsck 2>&1; echo "fsck $?")" '^fsck 0$'
+# A push names at most 500 refs (crates/git/src/receive.rs MAX_COMMANDS):
+# one more is refused where the request is read, before its pack is read
+# or anything walked, and charged as a refused request is.
+SHEAD=$(git -C "$SW" rev-parse HEAD)
+seq 501 | sed "s|.*|create refs/heads/many-& $SHEAD|" | git -C "$SW" update-ref --stdin
+OUT=$(GIT_TERMINAL_PROMPT=0 git -C "$SW" push "http://ic:$ST@$HOST/e2e-super.git" 'refs/heads/many-*:refs/heads/many-*' 2>&1 || true)
+expect "a push of 501 refs is refused whole" "$(flat "$OUT")" 'the most one push sets or deletes is 500'
+refuse "  ...and none of them is set" "$(curl -s "http://$HOST/e2e-super.git/info/refs?service=git-upload-pack" | tr -d '\0')" 'refs/heads/many-'
 
 section "pull requests"
 # A request to merge one branch into another (docs/TENANCY.md, "Pull
@@ -1102,6 +1110,7 @@ expect "  ...the index at the root" "$(fetched "$SHL/") $(same_as "$GW/index.htm
 expect "  ...a deep link is the 200.html" "$(fetched "$SHL/deep/link") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
 expect "  ...a file under [pool], asked for percent-encoded" "$(fetched "$SHL/%5Bpool%5D/layout.js") $(same_as "$GW/[pool]/layout.js")" '^200 [0-9]+ same$'
 expect "  ...with no sandbox: the page keeps its origin" "[$(hdr content-security-policy)]" '^\[\]$'
+expect "  ...and nosniff, which a site host sends unasked" "[$(hdr x-content-type-options)]" '^\[nosniff\]$'
 expect "  ...and says where it comes from" "$(curl -s "$SHL/.well-known/ic-git-site" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["repo"], d["commit"], d["git_canister"])')" "^e2e-large $LARGE_TIP $G\$"
 expect "  ...and so does the raw host" "$(fetched "http://$SH.raw.localhost:$PORT/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
 # Its domains are the host's: it lists them for the boundary nodes and
@@ -1158,7 +1167,7 @@ expect "  ...the stage too" "$(at_sh "$TEN" stage '(record { reset = true; pages
 # site's _headers, which the site host serves (and the git canister's
 # /site/ does not: it shares an origin).
 printf '<!doctype html><title>large, again</title><div id=root></div>\n' >"$GW/index.html"
-printf '/*\n  Content-Security-Policy: default-src '"'"'self'"'"'\n  X-Frame-Options: DENY\n' >"$GW/_headers"
+printf '/*\n  Content-Security-Policy: default-src '"'"'self'"'"'\n  X-Frame-Options: DENY\n  Strict-Transport-Security: max-age=600\n' >"$GW/_headers"
 git -C "$GW" add -A
 git -C "$GW" -c user.name=E2E -c user.email=e2e@local commit -qm again
 expect "a push to the site" "$(cd "$ROOT" && node tools/ic-upload.mjs "http://ic:$GT@$HOST/e2e-large.git" main --dir "$GW" 2>&1)" ' -> main'
@@ -1167,6 +1176,13 @@ host_serves "$LARGE_TIP2" || true
 expect "  ...is copied to the host, only what changed" "$(host_field commit) $(host_field error) $(host_field sent_blobs)" "^$LARGE_TIP2 null 2\$"
 expect "  ...which serves it" "$(fetched "$SHL/") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
 expect "  ...with the site's own headers, certified" "$(hdr content-security-policy) | $(hdr x-frame-options)" "^default-src 'self' \\| DENY\$"
+# Strict-Transport-Security is asked of the canister itself: the local
+# gateway sends one of its own in place of the site's at both of the
+# host's addresses (dfx 0.31: max-age=31536000; includeSubDomains).
+OWN=$(flat "$(at_sh "$TEN" http_request '(record { method = "GET"; url = "/"; headers = vec {}; body = blob "" })' --query)")
+expect "  ...Strict-Transport-Security among them" "$OWN" '[Ss]trict-[Tt]ransport-[Ss]ecurity"; "max-age=600"'
+expect "  ...and nosniff still" "$OWN" '[Xx]-[Cc]ontent-[Tt]ype-[Oo]ptions"; "nosniff"'
+expect "  ...where the gateway sends its own in its place" "$(hdr strict-transport-security)" '^max-age=[0-9]+'
 expect "  ...and not the _headers file itself" "$(fetched "$SHL/_headers") $(hdr x-ic-git-path)" '^200 [0-9]+ 200.html$'
 expect "  ...the script it already held, whole" "$(fetched "$SHL/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
 HCYC=$(at_sh "$TEN" status --query | tr -d '_' | sed -n 's/.*cycles = \([0-9]*\).*/\1/p')

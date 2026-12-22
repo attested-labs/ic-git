@@ -300,3 +300,136 @@ fn the_old_domains_file_is_not_certified() {
     assert!(serve::certified_answer("/.well-known/ic-domains", &get("/.well-known/ic-domains")));
     assert!(!serve::certified_answer("/.well-known/ic-domains", &old));
 }
+
+/// A commit's file at a URL the host answers itself is no page of the
+/// site: it is not served, and the tree holds no entry for it. Until
+/// 2026-12 it had a leaf of its own at `/.well-known/ic-git-site` (and at
+/// `/.well-known/ic-domains`), under the expression of the host's own
+/// answer: the host never served it, but a replica that lies could, with
+/// a witness of the certified root, and a verifier would read there that
+/// the host serves another repo (an audit medium).
+#[test]
+fn a_commits_file_is_not_certified_at_the_hosts_own_urls() {
+    fresh();
+    let claim = br#"{"repo":"other","commit":"1111111111111111111111111111111111111111","git_canister":"rrkah-fqaaa-aaaaa-aaaaq-cai"}"#;
+    let listed = b"app.victim.example\n";
+    let files: Vec<(&str, &str, &[u8])> = vec![
+        (".well-known/ic-git-site", ".well-known/ic-git-site", claim),
+        (".well-known/ic-domains", ".well-known/ic-domains", listed),
+        // A directory of the name, as the walk names its index.html, and
+        // a file below one.
+        (".well-known/ic-git-site/", ".well-known/ic-git-site/index.html", claim),
+        (".well-known/ic-git-site/index.html", ".well-known/ic-git-site/index.html", claim),
+        (".well-known/ic-domains/more", ".well-known/ic-domains/more", listed),
+        // Names that only decode to one.
+        (".well-known/ic-git%2Dsite", ".well-known/ic-git%2Dsite", claim),
+    ];
+    let mut pages = vec![page("", "index.html", b"<h1>site</h1>"), page(".well-known/other.txt", ".well-known/other.txt", b"the site's own")];
+    pages.extend(files.iter().map(|(url, path, body)| page(url, path, body)));
+    // The commit is taken: a repo that carries such a file still deploys.
+    assert_eq!(release("a", pages.clone()), Ok(true));
+    assert_eq!(status_now().pages, pages.len() as u32);
+
+    // The host's own answers, and no other, at its two URLs.
+    let own = get("/.well-known/ic-git-site");
+    assert!(String::from_utf8_lossy(&own.body).contains("\"repo\":\"web\""));
+    assert!(serve::certified("/.well-known/ic-git-site", "GET", None) && serve::certified_answer("/.well-known/ic-git-site", &own));
+    assert_eq!(get("/.well-known/ic-domains").body, b"");
+    for (url, _, body) in &files {
+        // Asked for, each is the site's miss (or the host's own answer).
+        let got = get(&format!("/{url}"));
+        assert_ne!(got.body, body.to_vec(), "/{url}");
+        assert!(header(&got, "X-Ic-Git-Path").is_none(), "/{url}");
+    }
+    assert_eq!(get("/.well-known/ic-git-site/").status_code, 404);
+    assert_eq!(get("/.well-known/ic-git-site/index.html").status_code, 404);
+    // A file beside them is a page as any other, and the check above
+    // would have found an entry: this one's is there.
+    let beside = get("/.well-known/other.txt");
+    assert_eq!((beside.status_code, beside.body.as_slice()), (200, &b"the site's own"[..]));
+    assert!(serve::certified("/.well-known/other.txt", "GET", None) && serve::certified_answer("/.well-known/other.txt", &beside));
+
+    // The tree holds nothing for the files: it is the tree of the same
+    // commit without them, to the root. (With one page more it is
+    // another.)
+    let with = serve::root_for_tests();
+    assert_eq!(release("a", pages[..2].to_vec()), Ok(true));
+    assert_eq!(serve::root_for_tests(), with, "the commit's files at the host's own URLs have entries");
+    let mut more = pages[..2].to_vec();
+    more.push(page("more.txt", "more.txt", b"more"));
+    assert_eq!(release("a", more), Ok(true));
+    assert_ne!(serve::root_for_tests(), with);
+}
+
+/// Every answer of a site host says `X-Content-Type-Options: nosniff`,
+/// certified, with no `_headers` at all: its pages, its miss, its own
+/// answers, and the 404 of no commit. Until 2026-12 a site that named no
+/// headers was sent none (an audit medium).
+#[test]
+fn every_answer_says_nosniff_unless_the_site_says_otherwise() {
+    fresh();
+    let nosniff = |url: &str| {
+        let res = get(url);
+        assert_eq!(header(&res, "X-Content-Type-Options"), Some("nosniff"), "{url}");
+        assert_eq!(res.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("X-Content-Type-Options")).count(), 1, "{url}");
+        assert!(serve::certified(url, "GET", None), "{url}");
+    };
+    // No commit: the 404 everywhere, and the domains file.
+    nosniff("/");
+    nosniff("/.well-known/ic-domains");
+    let big = vec![b'j'; CHUNK + 5];
+    assert_eq!(release("a", vec![page("", "index.html", b"<h1>home</h1>"), page("app.js", "app.js", &big)]), Ok(true));
+    for url in ["/", "/app.js", "/nope", "/.well-known/ic-git-site", "/.well-known/ic-domains"] {
+        nosniff(url);
+    }
+    // A chunk past the first carries it too, certified for its Range.
+    let range = format!("bytes={CHUNK}-");
+    assert_eq!(header(&serve::http_request("/app.js", "GET", Some(&range)), "X-Content-Type-Options"), Some("nosniff"));
+    assert!(serve::certified("/app.js", "GET", Some(&range)));
+    // The header is in what the certificates cover: an answer without it
+    // is not the one certified.
+    let mut stripped = get("/.well-known/ic-git-site");
+    assert!(serve::certified_answer("/.well-known/ic-git-site", &stripped));
+    stripped.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("X-Content-Type-Options"));
+    assert!(!serve::certified_answer("/.well-known/ic-git-site", &stripped));
+}
+
+/// A site's `_headers` sets its security headers, `Strict-Transport-
+/// Security` among them, and replaces the default where it names it. The
+/// fallback is one answer at every miss, so it carries the rules of
+/// `/200.html` (`/*` among them) and not those of the path asked.
+#[test]
+fn a_sites_own_headers_replace_the_default_and_the_fallback_takes_its_own() {
+    fresh();
+    let rules = b"/*\n  Strict-Transport-Security: max-age=31536000\n  Content-Security-Policy: frame-ancestors 'self'\n/app/*\n  Referrer-Policy: no-referrer\n/legacy/*\n  X-Content-Type-Options: off\n";
+    let pages = vec![
+        page("", "index.html", b"<h1>home</h1>"),
+        page("app/main.js", "app/main.js", b"1"),
+        page("legacy/old.js", "legacy/old.js", b"2"),
+        page("200.html", "200.html", b"<div id=app></div>"),
+        page("_headers", "_headers", rules),
+    ];
+    assert_eq!(release("b", pages), Ok(true));
+    let home = get("/");
+    assert_eq!(header(&home, "Strict-Transport-Security"), Some("max-age=31536000"));
+    assert_eq!(header(&home, "Content-Security-Policy"), Some("frame-ancestors 'self'"));
+    assert_eq!(header(&home, "X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(header(&get("/app/main.js"), "Referrer-Policy"), Some("no-referrer"));
+    let old = get("/legacy/old.js");
+    assert_eq!(old.headers.iter().filter(|(k, _)| k == "X-Content-Type-Options").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["off"]);
+    // A deep link under /app/ and one under /legacy/: the fallback, with
+    // the rules of /200.html, which /* names and the two prefixes do not.
+    for miss in ["/app/deep/link", "/legacy/gone"] {
+        let res = get(miss);
+        assert_eq!((res.status_code, header(&res, "X-Ic-Git-Path")), (200, Some("200.html")), "{miss}");
+        assert_eq!(header(&res, "Strict-Transport-Security"), Some("max-age=31536000"), "{miss}");
+        assert_eq!(header(&res, "Referrer-Policy"), None, "{miss}");
+        assert_eq!(header(&res, "X-Content-Type-Options"), Some("nosniff"), "{miss}");
+        assert!(serve::certified(miss, "GET", None), "{miss}");
+    }
+    // HSTS is in what the certificates cover.
+    let mut stripped = get("/");
+    assert!(serve::certified_answer("/", &stripped));
+    stripped.headers.retain(|(k, _)| k != "Strict-Transport-Security");
+    assert!(!serve::certified_answer("/", &stripped));
+}

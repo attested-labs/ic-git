@@ -159,7 +159,15 @@ except:
   creation's cycles come with the authority's call.
 - The site's headers come from a `_headers` file at its root, in the
   form static hosts use, for an allow-list of names
-  (`ic_git_serve::headers::SETTABLE`).
+  (`ic_git_serve::headers::SETTABLE`), over the one header every answer
+  has unasked (`X-Content-Type-Options: nosniff`, `DEFAULTS`).
+  docs/TENANCY.md, "Site hosts", has the block an app that signs
+  transactions should set.
+- A file of the commit at `/.well-known/ic-git-site` or
+  `/.well-known/ic-domains`, or under either, is no page at a host:
+  those are the host's own answers (`ic_git_serve::host::reserved`),
+  left out by the git canister when it copies and by the host when it
+  serves and certifies.
 - Who may turn one on: the owner or an operator, on governed repos too,
   as `set_site_domains`: it chooses where the site is served, not what.
 - The record is `ic-git#site-host`, asked by the git canister after its
