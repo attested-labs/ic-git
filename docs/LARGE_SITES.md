@@ -113,7 +113,10 @@ and for pages that use relative paths.
   The module takes content only from its controllers, which a certified
   `read_state` shows. With the git canister its only controller, what it
   serves is what the git canister copied there, and nothing in the init
-  arguments (which no module hash covers) decides who may write.
+  arguments (which no module hash covers) decides who may write. This is
+  the module's doing, so it holds only of a canister that runs it: the
+  verifier checks the module before it takes the rest (below, "The
+  verifier", step 2).
 - **The git canister carries the module** and installs it, so one git
   canister release is one site host release, and after its own upgrade
   the git canister upgrades its site hosts in timer steps. Created on the
@@ -192,30 +195,72 @@ Considered and set aside:
 ### The verifier
 
 Built 2026-12-11, in core 1.2.0 and extensions 0.5.0 (docs/EXTENSION.md,
-"Site hosts"). A site host is read as one, and its page checked, in
-three steps:
+"Site hosts"); the module check came with core 1.5.0 (2026-12-21). A
+site host is read as one, and its page checked, in four steps:
 
 1. `read_state` (certified): its only controller is the pinned git
    canister. Otherwise it is not an ic-git site host (`readSiteHost`,
    check H1).
-2. `/.well-known/ic-git-site`: the repo and commit it serves, and the
+2. The module that same certified state shows is the one the
+   `ic-git#site-host` record names (H0). Otherwise it is not one, and
+   with no record read no canister is.
+3. `/.well-known/ic-git-site`: the repo and commit it serves, and the
    git canister that copied them, which must be the pinned one (H2).
    The core checks this answer's IC-Certificate itself (HTTP
    certification v2, against the IC's root key), rather than taking the
    gateway's word. A lying gateway could otherwise run one recorded site
    at another site's host, on that host's origin.
-3. The `<repo>#site` record, and the page the host serves, checked as at
+4. The `<repo>#site` record, and the page the host serves, checked as at
    any host: the page must be the record's. If the host serves another
    commit, whose page is the same, the check says so (a copy under way
    after a push). The page's objects are read from the git canister.
 
-Its module is judged with the site's backends (`judge`). A canister the
-git canister alone controls is a site host: approved when it runs the
-module the `ic-git#site-host` record names, governed (warned) otherwise.
-A release under way therefore warns rather than stops. The core gained
-functions, not changed ones: a minor release. No new pin: the module
-hashes come from records, so a site host release needs no extension
-release.
+Step 2 is what steps 1 and 3 rest on. "Its controller is the git
+canister, and only its controllers write" (above) is a property of
+ic-git's module, not of every canister the git canister controls: the
+module takes the git canister's name from whoever installs it and its
+content from its controllers alone, so a canister that runs it and names
+the git canister was installed by the git canister, and serves what the
+git canister copied there. Any other module says what its author wrote.
+Anyone can make a canister, install a module that certifies any repo's
+name, a commit and the git canister's id at `/.well-known/ic-git-site`,
+and set the canister's controllers to the git canister alone: steps 1
+and 3 then hold of it, and until core 1.5.0 the verifier took it for
+that repo's site host, ran the repo's recorded page at its origin, and
+judged it a backend to be allowed with a warning (the audit of
+2026-12-21). Every answer at that origin but the page is its maker's.
+The git canister cannot refuse to be named a controller, so the
+verifier refuses the module.
+
+The same rule judges it among the site's backends (`judge`): a canister
+the git canister alone controls is approved when it runs the module the
+`ic-git#site-host` record names, blocked when it runs another or there
+is no record, and unreadable when the record cannot be read. No new
+pin: the module hashes come from records, so a site host release needs
+no extension release.
+
+**The release window.** A git canister release changes the module. After
+its own upgrade the git canister upgrades its hosts in timer steps, one
+at a time, starting at once; the authority sends `ic-git#site-host`
+once `ic-git#git` has gone out for the module the git canister runs
+(crates/authority/src/own_records.rs). The registry holds one record,
+the newest, so for a while a genuine host runs a module the record does
+not name: the new one before the record is mined, or the old one after
+it. For that long the host is not verified: its page is stopped under
+the extensions, with both hashes said, and it is blocked as a backend.
+A release under way and a foreign canister show the verifier the same
+thing, so the check fails closed, as every other does, and does not
+warn and go on as it did. The window for one host runs from its own
+upgrade to the record being mined, or the other way about: in the two
+releases so far the record was mined one block after `ic-git#git`
+(VERIFIED.md), and the time from the upgrade to it was not measured. It
+is longer when the record's send fails (tried again after a minute,
+doubling to an hour, about a day in all), when a host's upgrade fails
+(tried again each minute), or when a host waits its turn behind other
+hosts' copies. Narrowing it would take the registry naming the module
+before the hosts change (a record of the module to come, sent before
+the upgrade), or the git canister certifying its own list of hosts for
+the verifier to read; neither is built.
 
 The extensions learn which canisters are site hosts: a page at an icp0.io
 host that says it is an ic-git site is held or runs no script until its

@@ -1128,12 +1128,15 @@ expect "  ...which serves the site there, certified" "$(sh_at_host large.example
 expect "  ...where the git canister serves nothing" "$(at_host large.example /)" 'status_code = 404'
 if command -v node >/dev/null; then
   # The verifier's core reads it as the extensions do (core/verifier.js,
-  # readSiteHost): its controllers from a certified read_state, and its
+  # readSiteHost): its controllers and its module from a certified
+  # read_state, the module held to the ic-git#site-host record, and its
   # repo from its own certified answer at /.well-known/ic-git-site, both
-  # checked against this replica's root key.
+  # certificates checked against this replica's root key. This network
+  # has no registry, so the record is stood in for: the module the git
+  # canister says it carries, as the authority would have recorded it.
   cat >"$WORK/site-host.mjs" <<'EOF'
 import { readFileSync } from 'node:fs';
-const [root, port, sh, git] = process.argv.slice(2);
+const [root, port, sh, git, module] = process.argv.slice(2);
 const V = new Function(readFileSync(root + '/core/bls12-381.js', 'utf8') + readFileSync(root + '/core/verifier.js', 'utf8') + '\nreturn Verifier;')();
 const api = 'http://127.0.0.1:' + port;
 // The replica's root key, from its status: a CBOR map whose root_key is
@@ -1142,14 +1145,21 @@ const st = Buffer.from(await (await fetch(api + '/api/v2/status')).arrayBuffer()
 const at = st.indexOf(Buffer.from('root_key')) + 8;
 if (st[at] !== 0x58 || st[at + 1] !== 133) throw new Error('no root key in the status');
 const rootKey = st.subarray(at + 2, at + 2 + 133).toString('hex');
-const r = await V.readSiteHost(sh, { icApi: api, rootKey, git });
-console.log(r.siteHost ? 'site host ' + r.repo + ' ' + r.commit : 'not: ' + r.checks.filter(c => !c.ok).map(c => c.detail).join('; '));
-const other = await V.readSiteHost(sh, { icApi: api, rootKey, git: 'aaaaa-aa' });
+// A registry that holds one record, whatever key is asked: (commit,
+// bundleHash, updatedAt), as the contract's get() answers.
+const registry = hash => ({ providerOnly: true, providerName: 'the stand-in registry', provider: { request: async ({ method }) =>
+  method === 'eth_chainId' ? '0x' + V.DEFAULTS.chainId.toString(16) : '0x' + 'c'.repeat(40).padEnd(64, '0') + hash + '1'.padStart(64, '0') } });
+const say = r => r.siteHost ? 'site host ' + r.repo + ' ' + r.commit : 'not: ' + r.checks.filter(c => !c.ok).map(c => c.id + ' ' + c.detail).join('; ');
+console.log(say(await V.readSiteHost(sh, { icApi: api, rootKey, git, ...registry(module) })));
+const other = await V.readSiteHost(sh, { icApi: api, rootKey, git: 'aaaaa-aa', ...registry(module) });
 console.log(other.siteHost ? 'another git canister: taken' : 'another git canister: refused');
+const foreign = await V.readSiteHost(sh, { icApi: api, rootKey, git, ...registry('ee'.repeat(32)) });
+console.log('another module recorded: ' + say(foreign));
 EOF
-  OUT=$(node "$WORK/site-host.mjs" "$ROOT" "$PORT" "$SH" "$G" 2>&1 || true)
+  OUT=$(node "$WORK/site-host.mjs" "$ROOT" "$PORT" "$SH" "$G" "$(ic "$TEN" site_host_module --query | sed -n 's/.*opt "\([0-9a-f]*\)".*/\1/p')" 2>&1 || true)
   expect "  ...which the verifier's core reads as a site host of this git canister, certified" "$(flat "$OUT")" "site host e2e-large $LARGE_TIP "
   expect "  ...and of no other" "$(flat "$OUT")" 'another git canister: refused'
+  expect "  ...and not while the record names another module" "$(flat "$OUT")" "another module recorded: not: H0 it runs module .* not ic-git's site host module"
 fi
 expect "its writes are the git canister's alone" "$(at_sh "$TEN" drain "(principal \"$T\")")" 'only a controller'
 expect "  ...the stage too" "$(at_sh "$TEN" stage '(record { reset = true; pages = vec {} })')" 'only a controller'
@@ -2010,6 +2020,7 @@ if command -v node >/dev/null; then
   expect "console routes (tools/console-routes-test.mjs)" "$(node "$ROOT/tools/console-routes-test.mjs" 2>&1)" 'all passed'
   expect "the browser's line diff (tools/browser-diff-test.mjs)" "$(node "$ROOT/tools/browser-diff-test.mjs" 2>&1)" 'checks passed'
   expect "the console against hostile answers (tools/console-escape-test.mjs)" "$(node "$ROOT/tools/console-escape-test.mjs" 2>&1)" 'checks passed'
+  expect "what a voter is shown, checked against the commit's id (tools/console-objects-test.mjs)" "$(node "$ROOT/tools/console-objects-test.mjs" 2>&1)" '[0-9]+ checks passed'
 fi
 if command -v node >/dev/null; then
   cat >"$WORK/reads.mjs" <<'EOF'

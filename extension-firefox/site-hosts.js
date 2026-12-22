@@ -12,7 +12,9 @@
 //   script while its canister is unknown -- Chrome's static rule 18,
 //   Firefox's listener -- and its canister is read (learn): the core's
 //   readSiteHost, which takes it for a site host only if a certified
-//   read_state shows the git canister its only controller and its own
+//   read_state shows the git canister its only controller and the module
+//   the registry's ic-git#site-host record names (read as every record
+//   here is, through the worker's two endpoints), and its own
 //   certified answer at /.well-known/ic-git-site names the repo it serves
 //   and that git canister.
 // - A site host found so is covered from then on, across restarts
@@ -23,6 +25,13 @@
 //   of it and plain http are stopped by dynamic rules (rules); Chrome's
 //   policy, type and stripped headers are dynamic rules too, Firefox's are
 //   its listeners'. The tab it was found in loads again, covered.
+// - What its origin kept from before it was covered is removed, once
+//   (cover): service workers, cookies, and the storage a page there reads
+//   back -- localStorage, IndexedDB and what else the browser lets an
+//   extension remove for one origin. A page that ran there unchecked could
+//   have left anything in it, and the checked page would read it as its
+//   own (a saved endpoint, a saved account). Never again after: what the
+//   checked page keeps is its user's.
 // - A page that says it is an ic-git site at a canister that is not one
 //   runs nothing, as any page no record covers.
 //
@@ -52,7 +61,8 @@ const SiteHosts = (() => {
     } catch (_) { return null; }
   }
 
-  // The site hosts known: id -> { repo, since }.
+  // The site hosts known: id -> { repo, since, cleared }. `cleared`: its
+  // origin's storage from before it was covered has been removed (cover).
   const known = new Map();
   let isLoaded = false;
   const ready = api.storage.local.get('siteHosts').then(r => {
@@ -79,9 +89,11 @@ const SiteHosts = (() => {
 
   // What each worker adds (setup): whether the dynamic rules set the
   // policy, type and headers too (Chrome; Firefox's listeners do), the
-  // content scripts to run at a site host, and how to remove an origin's
-  // service workers, their caches and its cookies.
-  let config = { headers: false, scripts: [], clear: async () => {} };
+  // content scripts to run at a site host, how to remove everything an
+  // origin keeps (its service workers, cookies and storage, as far as the
+  // browser removes them for one origin), and the options the core reads
+  // the registry with (the worker's two endpoints, which must agree).
+  let config = { headers: false, scripts: [], clear: async () => {}, options: () => ({}) };
   const setup = c => { config = { ...config, ...c }; };
 
   // --- the dynamic rules for the known site hosts ---
@@ -147,6 +159,19 @@ const SiteHosts = (() => {
         const matches = ids.map(id => origin(id) + '/*');
         await api.scripting.registerContentScripts(config.scripts.map(s => ({ ...s, matches, runAt: 'document_start', persistAcrossSessions: true })));
       }
+      // Covered now. What each origin kept from before goes, once: a host
+      // just learned, and one a package before this one learned and left
+      // its storage (0.7.0 and earlier removed service workers and cookies
+      // only). Its open tabs first, which may hold an unchecked page still
+      // running there: each loads again, covered. One whose removal failed
+      // is tried at the next start.
+      for (const id of ids) {
+        const h = known.get(id);
+        if (!h || h.cleared) continue;
+        for (const t of await api.tabs.query({ url: origin(id) + '/*' }).catch(() => [])) await api.tabs.reload(t.id).catch(() => {});
+        const done = await config.clear(origin(id)).then(() => true, () => false);
+        if (done && known.get(id) === h) { known.set(id, { ...h, cleared: true }); await save(); }
+      }
     });
     queue = run.catch(() => {});
     return run;
@@ -165,21 +190,25 @@ const SiteHosts = (() => {
       await ready;
       if (known.has(id)) return true;
       if (Date.now() - (notHosts.get(id) || 0) < AGAIN_MS) return false;
-      const r = await Verifier.readSiteHost(id).catch(() => ({ siteHost: false, controllers: null }));
+      const r = await Verifier.readSiteHost(id, config.options()).catch(() => ({ siteHost: false, controllers: null }));
       if (!r.siteHost) {
+        // Controlled by the git canister alone, and still not one: its
+        // module is not the recorded one (a canister handed over, or a
+        // release under way), its record or its answer could not be read.
+        // Read again at the next page.
         if (r.controllers && !(r.controllers.length === 1 && r.controllers[0] === Verifier.DEFAULTS.git)) notHosts.set(id, Date.now());
         return false;
       }
       known.set(id, { repo: r.repo, since: Date.now() });
       await save();
+      // Its rules, and then what its origin kept from before them: its
+      // service workers, which would answer the page's requests
+      // themselves, where no rule sees them; its cookies, which no
+      // response of it may set once it is covered; and its storage, which
+      // the checked page would read as its own. Until now only its pages
+      // and frames lost their headers that act, not what they load (a
+      // favicon's cookie stays).
       await cover();
-      // Its service workers, which would answer the page's requests
-      // themselves, where no rule sees them, and its cookies, which no
-      // response of it may set once it is covered: either is from before
-      // this browser knew the host. Until then only its pages and frames
-      // lose their headers that act, not what they load (a favicon's
-      // cookie stays).
-      await config.clear(origin(id)).catch(() => {});
       return true;
     })();
     learning.set(id, run);
@@ -189,13 +218,16 @@ const SiteHosts = (() => {
 
   // Read the known hosts again (the refresh alarm): one whose certified
   // state shows it is no longer the git canister's (deleted, its site's
-  // host turned off) is forgotten. One that serves no commit, or could not
-  // be read, stays covered.
+  // host turned off) is forgotten. One that serves no commit, runs another
+  // module than the recorded one, or could not be read, stays covered: its
+  // page is checked at every visit (verify with siteHost, which makes the
+  // same reads) and is stopped while any of them fails, where a host
+  // forgotten would load as any page does.
   async function reread() {
     await ready;
     let gone = false;
     for (const id of [...known.keys()]) {
-      const r = await Verifier.readSiteHost(id).catch(() => null);
+      const r = await Verifier.readSiteHost(id, config.options()).catch(() => null);
       if (r && r.controllers && !(r.controllers.length === 1 && r.controllers[0] === Verifier.DEFAULTS.git)) { known.delete(id); gone = true; }
     }
     if (gone) { await save(); await cover(); }
