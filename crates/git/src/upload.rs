@@ -31,10 +31,15 @@
 //!
 //! A part, a walk and a staged tip are heap state: an upgrade drops them,
 //! and a client stages again and resends the parts of an object not yet
-//! stored. Each is bounded: what parts may hold (`PARTS_PER_REPO`,
-//! `PARTS_HELD`), how many walks and how much they hold (`WALKS`,
+//! stored. Each is bounded, for a repo and for the canister: what parts
+//! may hold (`PARTS_PER_REPO`, `PARTS_HELD`), how many walks and how much
+//! they hold (`WALKS_PER_REPO`, `WALK_OBJECTS_PER_REPO`, `WALKS`,
 //! `WALK_OBJECTS`), how many tips are staged (`STAGED_PER_REPO`), and for
-//! how long any of them is kept (`IDLE_NS`, `STAGED_NS`).
+//! how long any of them is kept (`IDLE_NS`, `STAGED_NS`). What the
+//! canister's bounds hold is shared by every repo, so none of it is kept
+//! by asking: a walk or an object's parts that have not gone forward for
+//! `YIELD_NS` give way when another repo's need the room (`place`,
+//! `room`).
 //!
 //! A repo that requires signed pushes, or a token bound to a key, takes
 //! none of these: a push certificate signs commands, and these have none
@@ -58,8 +63,21 @@ pub const PARTS_PER_REPO: u64 = pack::MAX_OBJECT;
 /// The most bytes of parts all repos' uploads may hold at a time.
 pub const PARTS_HELD: u64 = 256 << 20;
 
-/// How long a part, or a walk, is kept since its last request.
+/// How long an object's parts are kept since the last was added, and a
+/// walk since it last walked an object. A request that adds nothing (a
+/// step that finds the same objects missing) renews neither.
 pub const IDLE_NS: u64 = 3_600 * 1_000_000_000;
+
+/// How long a walk may go without walking an object, or an object's parts
+/// without one added, before it gives way to another when the canister's
+/// room is short (`place`, `room`). A client's steps and parts follow one
+/// another within seconds, and a walk that waits on missing objects for
+/// longer than this is only dropped if every slot is taken and another
+/// repo asks: it then starts over, at the price of its steps. Without the
+/// wait a request of the minimum charge could put out a walk of hours;
+/// with a longer one, slots are held for longer by whoever pays to keep
+/// eight walks moving.
+pub const YIELD_NS: u64 = 300 * 1_000_000_000;
 
 /// How long a tip stays staged: time enough to push it.
 pub const STAGED_NS: u64 = 24 * 3_600 * 1_000_000_000;
@@ -70,9 +88,23 @@ pub const STAGED_PER_REPO: usize = 8;
 /// The most walks in progress, all repos together.
 pub const WALKS: usize = 8;
 
+/// The most walks in progress for one repo: one for the tip being
+/// uploaded and one for another branch's beside it. A third puts out the
+/// repo's own walk that has gone longest without walking an object.
+/// Until 2026-12 the eight were anyone's: one writer of one repo held
+/// them all with eight requests an hour naming ids nothing holds, and no
+/// other repo could stage a tip (an audit medium).
+pub const WALKS_PER_REPO: usize = 2;
+
 /// The most objects all walks in progress may hold as seen: about 60
 /// bytes of heap each.
 pub const WALK_OBJECTS: usize = 4_000_000;
+
+/// The most objects one repo's walks may hold as seen: half of what all
+/// may, so no repo takes the whole. A tip that reaches more than this
+/// beyond what the repo's refs reach is staged in two goes, an earlier
+/// commit pushed first (the walk stops at what the refs reach).
+pub const WALK_OBJECTS_PER_REPO: usize = WALK_OBJECTS / 2;
 
 /// How far one `ic-stage` walks: an instruction count of its message, with
 /// room left under the read's own bound (pack::MAX_READ_INSTRUCTIONS) for
@@ -140,6 +172,8 @@ pub struct Walk {
     queue: Vec<Oid>,
     seen: BTreeSet<Oid>,
     missing: Vec<Oid>,
+    /// When it last walked an object: what it is kept by (`IDLE_NS`) and
+    /// gives way by (`YIELD_NS`), not when it was last asked for.
     at_ns: u64,
     generation: u64,
 }
@@ -210,7 +244,11 @@ pub fn landed(repo: &str, set: &[Oid]) {
 pub enum Done {
     Have { asked: usize, lacking: Vec<u8> },
     Part { repo_key: (String, Oid), object_type: ObjectType, size: u64, offset: u64, payload: Vec<u8>, generation: u64, stored: Option<Vec<u8>>, already: bool },
-    Stage { key: (String, Oid), walk: Walk, from: Option<u64>, staged: bool },
+    /// `progressed`: the step walked an object.
+    Stage { key: (String, Oid), walk: Walk, from: Option<u64>, staged: bool, progressed: bool },
+    /// `ic-stage` of a tip the store does not hold: answered, and nothing
+    /// kept.
+    Absent { tip: Oid },
 }
 
 impl Done {
@@ -294,7 +332,7 @@ fn part(repo: &str, oid: Oid, object_type: ObjectType, size: u64, offset: u64, p
             (_, Some(h)) => return Err(format!("ic-part {hex}: held {} bytes, not {offset}", h.bytes.len())),
             (_, None) => return Err(format!("ic-part {hex}: held 0 bytes, not {offset}")),
         };
-        room(&s.parts, repo, &oid, end)?;
+        room(&s.parts, repo, &oid, end, crate::clock::now_ns())?;
         Ok((before, generation))
     })?;
     meter.work(payload.len(), 0)?;
@@ -319,10 +357,18 @@ fn part(repo: &str, oid: Oid, object_type: ObjectType, size: u64, offset: u64, p
 }
 
 /// Whether an object's parts may come to `end` bytes beside what the
-/// other objects' parts hold, the repo's and the canister's. Asked when a
-/// part is read and again when it is applied: the charge between them is
-/// awaited, and other parts may take the room meanwhile.
-fn room(parts: &BTreeMap<(String, Oid), Held>, repo: &str, oid: &Oid, end: u64) -> Result<(), String> {
+/// other objects' parts hold, the repo's and the canister's, and which
+/// parts give way for it. Asked when a part is read and again when it is
+/// applied: the charge between them is awaited, and other parts may take
+/// the room meanwhile.
+///
+/// The canister's room is every repo's, so it is not kept by holding:
+/// when it is short, other repos' parts that have had none added for
+/// `YIELD_NS` give way, the longest idle first (named in the answer, and
+/// dropped by `handle`). Until 2026-12 they were kept for an hour since
+/// their last part, so four repos holding an object each kept every other
+/// repo's large objects out for as long as they sent a byte an hour.
+fn room(parts: &BTreeMap<(String, Oid), Held>, repo: &str, oid: &Oid, end: u64, now: u64) -> Result<Vec<(String, Oid)>, String> {
     let hex = store::oid_hex(oid);
     let held_by = |of: Option<&str>| -> u64 {
         parts
@@ -334,38 +380,131 @@ fn room(parts: &BTreeMap<(String, Oid), Held>, repo: &str, oid: &Oid, end: u64) 
     if held_by(Some(repo)) + end > PARTS_PER_REPO {
         return Err(format!("ic-part {hex}: the repo's uploads would hold more than {PARTS_PER_REPO} bytes of parts; send one object's parts at a time"));
     }
-    if held_by(None) + end > PARTS_HELD {
-        return Err(format!("ic-part {hex}: the canister holds {PARTS_HELD} bytes of parts already; try again within the hour"));
+    let mut held = held_by(None);
+    let mut idle: Vec<(&(String, Oid), &Held)> = parts.iter().filter(|((r, _), h)| r != repo && now.saturating_sub(h.at_ns) >= YIELD_NS).collect();
+    idle.sort_by_key(|(_, h)| h.at_ns);
+    let mut gone = Vec::new();
+    for (key, h) in idle {
+        if held + end <= PARTS_HELD {
+            break;
+        }
+        held -= h.bytes.len() as u64;
+        gone.push(key.clone());
     }
-    Ok(())
+    if held + end > PARTS_HELD {
+        return Err(format!("ic-part {hex}: the canister holds {PARTS_HELD} bytes of parts already, all added to within the last {} minutes; try again in a few minutes", YIELD_NS / 60_000_000_000));
+    }
+    Ok(gone)
+}
+
+/// Which walks give way for `key`'s, of `mine` objects seen, to be kept;
+/// or why it is not. Asked when a step is read and again when it is
+/// applied, as `room` is.
+///
+/// Within the repo the walk asked for now wins: past `WALKS_PER_REPO`
+/// walks or `WALK_OBJECTS_PER_REPO` objects, the repo's own walks that
+/// have gone longest without walking an object go. Across repos a walk
+/// gives way only once it has walked nothing for `YIELD_NS`, the longest
+/// idle first; when what the moving walks of other repos hold still
+/// leaves no place, the repo's own other walks go too, and only then
+/// does the newcomer wait.
+fn place(walks: &BTreeMap<(String, Oid), Walk>, key: &(String, Oid), mine: usize, now: u64) -> Result<Vec<(String, Oid)>, String> {
+    if mine > WALK_OBJECTS_PER_REPO {
+        return Err(format!("ic-stage: the tip reaches more than {WALK_OBJECTS_PER_REPO} objects beyond what the repo's refs reach, the most a repo's walks hold; stage and push an earlier commit first"));
+    }
+    // The others, the longest without progress first.
+    let mut others: Vec<(&(String, Oid), &Walk)> = walks.iter().filter(|(k, _)| *k != key).collect();
+    others.sort_by_key(|(_, w)| w.at_ns);
+    let mut gone: Vec<(String, Oid)> = Vec::new();
+    let own = || others.iter().filter(|(k, _)| k.0 == key.0);
+    let (mut count, mut objects) = (own().count() + 1, own().map(|(_, w)| w.seen.len()).sum::<usize>() + mine);
+    for (k, w) in own() {
+        if count <= WALKS_PER_REPO && objects <= WALK_OBJECTS_PER_REPO {
+            break;
+        }
+        count -= 1;
+        objects -= w.seen.len();
+        gone.push((*k).clone());
+    }
+    let kept = |k: &(String, Oid), gone: &[(String, Oid)]| !gone.contains(k);
+    let (mut count, mut objects) = (1usize, mine);
+    for (k, w) in &others {
+        if kept(k, &gone) {
+            count += 1;
+            objects += w.seen.len();
+        }
+    }
+    for (k, w) in &others {
+        if (count <= WALKS && objects <= WALK_OBJECTS) || now.saturating_sub(w.at_ns) < YIELD_NS {
+            break;
+        }
+        if kept(k, &gone) {
+            count -= 1;
+            objects -= w.seen.len();
+            gone.push((*k).clone());
+        }
+    }
+    // Still past the canister's bounds, with every other repo's walk
+    // moving: the repo's own other walks go before the one asked for now
+    // is turned away.
+    for (k, w) in own() {
+        if count <= WALKS && objects <= WALK_OBJECTS {
+            break;
+        }
+        if kept(k, &gone) {
+            count -= 1;
+            objects -= w.seen.len();
+            gone.push((*k).clone());
+        }
+    }
+    let minutes = YIELD_NS / 60_000_000_000;
+    if count > WALKS {
+        return Err(format!("ic-stage: {WALKS} walks are in progress, each of which walked within the last {minutes} minutes; try again in a few minutes"));
+    }
+    if objects > WALK_OBJECTS {
+        return Err(format!("ic-stage: the walks in progress hold {WALK_OBJECTS} objects, each having walked within the last {minutes} minutes; try again in a few minutes"));
+    }
+    Ok(gone)
 }
 
 fn stage(repo: &str, tip: Oid, meter: &mut pack::Meter) -> Result<Done, String> {
     let key = (repo.to_string(), tip);
     if staged_tips(repo).contains(&tip) {
-        return Ok(Done::Stage { key, walk: Walk::default(), from: None, staged: true });
+        return Ok(Done::Stage { key, walk: Walk::default(), from: None, staged: true, progressed: false });
     }
-    let (existing, walks, held_objects) = STATE.with(|s| {
+    // A tip the store does not hold has nothing to walk: it is named as
+    // missing and no walk is kept for it. Until 2026-12 one was, in a slot
+    // of the canister's eight, for an hour from each time it was asked.
+    if !store::has_object(&tip) {
+        return Ok(Done::Absent { tip });
+    }
+    let now = crate::clock::now_ns();
+    let (existing, most) = STATE.with(|s| -> Result<_, String> {
         let s = s.borrow();
-        (s.walks.get(&key).cloned(), s.walks.len(), s.walks.values().map(|w| w.seen.len()).sum::<usize>())
-    });
+        let existing = s.walks.get(&key).cloned();
+        // Whether the walk has a place, before anything is read for it.
+        place(&s.walks, &key, existing.as_ref().map_or(0, |w| w.seen.len()), now)?;
+        // The most objects it may come to hold: the repo's share, and what
+        // the other repos' walks that are moving leave of the canister's.
+        // The repo's own other walks are not counted: they give way to
+        // this one (`place`).
+        let moving: usize = s.walks.iter().filter(|(k, w)| k.0 != key.0 && now.saturating_sub(w.at_ns) < YIELD_NS).map(|(_, w)| w.seen.len()).sum();
+        Ok((existing, WALK_OBJECTS_PER_REPO.min(WALK_OBJECTS.saturating_sub(moving))))
+    })?;
     let from = existing.as_ref().map(|w| w.generation);
     let mut walk = match existing {
         Some(w) => w,
         None => {
-            if walks >= WALKS {
-                return Err(format!("ic-stage: {WALKS} walks are in progress; stage again within the hour"));
-            }
             // Where the walk may stop: the history the repo's refs and its
             // staged tips reach, which was whole when each was set (as a
             // push's check stops there, receive.rs `Walk::connected`).
             let tips: Vec<Oid> = store::list_refs(repo).into_iter().map(|(_, o)| o).chain(staged_tips(repo)).collect();
             let mut work = |n: usize| meter.work(n, 0);
-            let seen = pack::history_in(pack::Objects::STORE, &tips, &mut work)?;
+            let seen = pack::history_in(pack::Objects::STORE, &tips, &mut work)?.into_keys().collect();
             Walk { queue: vec![tip], seen, ..Walk::default() }
         }
     };
-    let others = held_objects - from.map_or(0, |_| walk.seen.len());
+    let seen_before = walk.seen.len();
     // What the last step found missing, sent since (or not): first.
     let missing = std::mem::take(&mut walk.missing);
     walk.queue.extend(missing);
@@ -384,8 +523,11 @@ fn stage(repo: &str, tip: Oid, meter: &mut pack::Meter) -> Result<Done, String> 
         if walk.seen.contains(&oid) {
             continue;
         }
-        if others + walk.seen.len() >= WALK_OBJECTS {
-            return Err(format!("ic-stage: the walks in progress hold {WALK_OBJECTS} objects; stage again within the hour"));
+        if walk.seen.len() >= most {
+            return Err(match most < WALK_OBJECTS_PER_REPO {
+                true => format!("ic-stage: the walks in progress hold {WALK_OBJECTS} objects; try again in a few minutes"),
+                false => format!("ic-stage: the tip reaches more than {WALK_OBJECTS_PER_REPO} objects beyond what the repo's refs reach, the most a repo's walks hold; stage and push an earlier commit first"),
+            });
         }
         meter.work(0, 0)?;
         let Some(stored) = store::get_object_stored(&oid) else {
@@ -430,7 +572,9 @@ fn stage(repo: &str, tip: Oid, meter: &mut pack::Meter) -> Result<Done, String> 
         }
     }
     let staged = walk.queue.is_empty() && walk.missing.is_empty();
-    Ok(Done::Stage { key, walk, from, staged })
+    // A walk begun counts as having walked: its tip is held, and read.
+    let progressed = from.is_none() || walk.seen.len() > seen_before;
+    Ok(Done::Stage { key, walk, from, staged, progressed })
 }
 
 /// Apply what was read (`prepare`), once charged, and say what came of
@@ -463,8 +607,11 @@ pub fn handle(done: Done) -> Vec<u8> {
                     format!("ic-part {hex} stored")
                 }
                 None => {
-                    if let Err(e) = room(&s.parts, &repo_key.0, &repo_key.1, offset + payload.len() as u64) {
-                        return format!("ic-part {hex} refused: {e}");
+                    match room(&s.parts, &repo_key.0, &repo_key.1, offset + payload.len() as u64, now) {
+                        Err(e) => return format!("ic-part {hex} refused: {e}"),
+                        Ok(gone) => gone.iter().for_each(|k| {
+                            s.parts.remove(k);
+                        }),
                     }
                     let h = s.parts.entry(repo_key).or_insert(Held { object_type, size, bytes: Vec::new(), at_ns: now, generation });
                     if offset == 0 {
@@ -480,7 +627,8 @@ pub fn handle(done: Done) -> Vec<u8> {
             }
         }),
         Done::Stage { key, staged: true, from: None, .. } if staged_tips(&key.0).contains(&key.1) => format!("ic-stage {} staged", store::oid_hex(&key.1)),
-        Done::Stage { key, mut walk, from, staged } => STATE.with(|s| {
+        Done::Absent { tip } => format!("ic-stage {0} missing {0}", store::oid_hex(&tip)),
+        Done::Stage { key, mut walk, from, staged, progressed } => STATE.with(|s| {
             let mut s = s.borrow_mut();
             let hex = store::oid_hex(&key.1);
             if s.walks.get(&key).map(|w| w.generation) != from {
@@ -498,7 +646,17 @@ pub fn handle(done: Done) -> Vec<u8> {
                 tips.insert(key.1, now);
                 return format!("ic-stage {hex} staged");
             }
-            walk.at_ns = now;
+            // Kept only where it has a place; the walks that give way for
+            // it are dropped here, once it is charged.
+            match place(&s.walks, &key, walk.seen.len(), now) {
+                Err(e) => return format!("ic-stage {hex} refused: {e}"),
+                Ok(gone) => gone.iter().for_each(|k| {
+                    s.walks.remove(k);
+                }),
+            }
+            if progressed {
+                walk.at_ns = now;
+            }
             walk.generation = from.map_or(1, |g| g + 1);
             let line = match walk.missing.is_empty() {
                 true => format!("ic-stage {hex} walking {} {}", walk.seen.len(), walk.queue.len()),
@@ -920,6 +1078,182 @@ mod tests {
         let rest: Vec<(ObjectType, Vec<u8>)> = blobs.iter().zip(&oids).filter(|(_, o)| !named.contains(o)).map(|(b, _)| (ObjectType::Blob, b.clone())).collect();
         send("many", &batch(&rest));
         assert_eq!(stage(), format!("ic-stage {hex} staged"));
+    }
+
+    /// A commit whose tree the store lacks, sent alone: a tip that is held
+    /// and whose walk waits on a missing object.
+    fn waiting_tip(repo: &str, n: usize) -> (String, String) {
+        let lost = oid(ObjectType::Tree, format!("100644 lost-{repo}-{n}\0aaaaaaaaaaaaaaaaaaaa").as_bytes());
+        let c = commit(&lost, None, &format!("waiting {repo} {n}"));
+        let tip = oid(ObjectType::Commit, &c);
+        send(repo, &batch(&[(ObjectType::Commit, c)]));
+        (store::oid_hex(&tip), store::oid_hex(&lost))
+    }
+
+    fn stage_line(repo: &str, hex: &str) -> String {
+        let report = send(repo, &request(Some(&format!("ic-stage {hex}")), b""));
+        match report.starts_with("000eunpack ok\n") {
+            true => line_of(&report).to_string(),
+            false => report,
+        }
+    }
+
+    fn walks_of(repo: &str) -> usize {
+        STATE.with(|s| s.borrow().walks.keys().filter(|k| k.0 == repo).count())
+    }
+
+    /// The walks in progress are shared out by repo, and none is kept for
+    /// a tip the store does not hold. Until 2026-12 eight requests naming
+    /// ids nothing holds took every slot the canister has, for an hour
+    /// each time they were repeated, and no other repo could stage (an
+    /// audit medium).
+    #[test]
+    fn one_repo_does_not_take_every_walk_slot() {
+        fresh("squatter");
+        store::create_repo("victim").unwrap();
+        // Ids nothing holds: named missing, and nothing kept.
+        for i in 0..8u8 {
+            let fake = hex::encode([i + 1; 20]);
+            assert_eq!(stage_line("squatter", &fake), format!("ic-stage {fake} missing {fake}"));
+        }
+        assert!(STATE.with(|s| s.borrow().walks.is_empty()));
+        // Tips that are held, each waiting on a tree never sent: a repo
+        // keeps `WALKS_PER_REPO` of them, the latest.
+        let tips: Vec<(String, String)> = (0..8).map(|n| waiting_tip("squatter", n)).collect();
+        let start = crate::clock::now_ns();
+        for (n, (tip, lost)) in tips.iter().enumerate() {
+            crate::clock::set_test_now(start + n as u64 * 1_000_000_000);
+            assert_eq!(stage_line("squatter", tip), format!("ic-stage {tip} missing {lost}"));
+        }
+        crate::clock::set_test_now(start);
+        assert_eq!(walks_of("squatter"), WALKS_PER_REPO);
+        let kept: Vec<String> = STATE.with(|s| s.borrow().walks.keys().map(|k| store::oid_hex(&k.1)).collect());
+        assert!(kept.contains(&tips[6].0) && kept.contains(&tips[7].0), "{kept:?}");
+        // Another repo stages as if the first were not there.
+        let h = history();
+        send("victim", &batch(&h.small));
+        send("victim", &batch(&[(ObjectType::Blob, h.big.clone())]));
+        set_step_objects_for_tests(2);
+        let hex = store::oid_hex(&h.tip);
+        assert!(stage_line("victim", &hex).contains("walking"));
+        assert_eq!(walks_of("victim"), 1);
+        set_step_objects_for_tests(usize::MAX);
+        assert_eq!(stage_line("victim", &hex), format!("ic-stage {hex} staged"));
+    }
+
+    /// When every slot is taken, a walk that has walked nothing for
+    /// `YIELD_NS` gives way to a newcomer, the longest idle first; asking
+    /// for it again is not walking, and does not keep it. Walks that are
+    /// moving are not put out: the newcomer is told to come back.
+    #[test]
+    fn a_walk_that_is_not_moving_gives_way_when_the_slots_are_full() {
+        fresh("r0");
+        let start = crate::clock::now_ns();
+        let repos: Vec<String> = (0..WALKS / WALKS_PER_REPO).map(|i| format!("r{i}")).collect();
+        let mut held: Vec<(String, String, String)> = Vec::new();
+        for (i, repo) in repos.iter().enumerate() {
+            if i > 0 {
+                store::create_repo(repo).unwrap();
+            }
+            for n in 0..WALKS_PER_REPO {
+                // Each begun a second after the last, so their order is known.
+                crate::clock::set_test_now(start + (held.len() as u64) * 1_000_000_000);
+                let (tip, lost) = waiting_tip(repo, n);
+                assert!(stage_line(repo, &tip).contains("missing"));
+                held.push((repo.clone(), tip, lost));
+            }
+        }
+        assert_eq!(STATE.with(|s| s.borrow().walks.len()), WALKS);
+        // Full, and each walked within the wait: the newcomer is refused,
+        // before anything is read for it, in words the client waits on.
+        store::create_repo("late").unwrap();
+        let (late, _) = waiting_tip("late", 0);
+        crate::clock::set_test_now(start + 60 * 1_000_000_000);
+        let refused = stage_line("late", &late);
+        assert!(refused.contains(&format!("unpack ic-stage: {WALKS} walks are in progress")) && refused.contains("try again in a few minutes"), "{refused}");
+        assert_eq!(walks_of("late"), 0);
+        // The first walk goes forward (its tree arrives, naming a blob
+        // still missing); the rest are only asked for again.
+        crate::clock::set_test_now(start + YIELD_NS - 1_000_000_000);
+        let (r, tip, _) = &held[0];
+        send(r, &batch(&[(ObjectType::Tree, format!("100644 lost-{r}-0\0aaaaaaaaaaaaaaaaaaaa").into_bytes())]));
+        assert!(stage_line(r, tip).contains("missing 6161616161616161616161616161616161616161"));
+        for (r, tip, lost) in &held[1..] {
+            assert_eq!(stage_line(r, tip), format!("ic-stage {tip} missing {lost}"));
+        }
+        // Past the wait of all but the first: the newcomer is taken, and
+        // the one idle longest (the second begun) is gone.
+        crate::clock::set_test_now(start + YIELD_NS + 30 * 1_000_000_000);
+        assert!(stage_line("late", &late).contains("missing"));
+        let has = |repo: &str, tip: &str| STATE.with(|s| s.borrow().walks.contains_key(&(repo.to_string(), store::parse_oid(tip).unwrap())));
+        assert!(has("late", &late) && has(&held[0].0, &held[0].1) && !has(&held[1].0, &held[1].1));
+        assert_eq!(STATE.with(|s| s.borrow().walks.len()), WALKS);
+        // A walk is dropped an hour after it last walked, however often it
+        // is asked for meanwhile.
+        crate::clock::set_test_now(start + IDLE_NS - 1_000_000_000);
+        let (r, tip, lost) = &held[7];
+        assert_eq!(stage_line(r, tip), format!("ic-stage {tip} missing {lost}"));
+        crate::clock::set_test_now(start + IDLE_NS + 8_000_000_000);
+        store::create_repo("after").unwrap();
+        let (after, _) = waiting_tip("after", 0);
+        assert!(stage_line("after", &after).contains("missing"));
+        let left = STATE.with(|s| s.borrow().walks.len());
+        crate::clock::set_test_now(start);
+        // The first (it walked late), the latecomer and this one.
+        assert_eq!(left, 3);
+    }
+
+    /// What `place` lets a walk hold: a repo's share of the objects, its
+    /// own older walk giving way, and of the canister's what the walks
+    /// that are moving leave.
+    #[test]
+    fn a_repo_s_walks_hold_its_share_of_the_objects() {
+        let key = |repo: &str, n: u8| (repo.to_string(), Oid::try_from([n; 20].as_slice()).unwrap());
+        let walk = |objects: usize, at_ns: u64| Walk { seen: (0..objects as u32).map(|i| Oid::try_from([&i.to_be_bytes()[..], &[0u8; 16][..]].concat().as_slice()).unwrap()).collect(), at_ns, ..Walk::default() };
+        let now = 10 * YIELD_NS;
+        let mut walks: BTreeMap<(String, Oid), Walk> = BTreeMap::new();
+        walks.insert(key("a", 1), walk(1_000, now));
+        // One walk is held to the repo's share.
+        assert!(place(&walks, &key("a", 2), WALK_OBJECTS_PER_REPO + 1, now).unwrap_err().contains("stage and push an earlier commit first"));
+        // Two that pass it together: the repo's older one goes, moving or not.
+        assert_eq!(place(&walks, &key("a", 2), WALK_OBJECTS_PER_REPO, now).unwrap(), vec![key("a", 1)]);
+        assert_eq!(place(&walks, &key("a", 2), WALK_OBJECTS_PER_REPO - 1_000, now).unwrap(), vec![]);
+        // Another repo's is not put out for it.
+        assert_eq!(place(&walks, &key("b", 1), WALK_OBJECTS_PER_REPO, now).unwrap(), vec![]);
+        // Other repos' walks, moving, hold most of the canister's room: the
+        // repo's own other walk goes where that makes the place, though
+        // the two are within the repo's share.
+        walks.insert(key("b", 1), walk(WALK_OBJECTS_PER_REPO, now));
+        walks.insert(key("c", 1), walk(WALK_OBJECTS_PER_REPO - 1_000, now));
+        assert_eq!(place(&walks, &key("a", 2), 1_000, now).unwrap(), vec![key("a", 1)]);
+        // Where it does not, the newcomer waits and nothing is put out.
+        assert!(place(&walks, &key("a", 2), 1_001, now).unwrap_err().contains("try again in a few minutes"));
+    }
+
+    /// The canister's room for parts is not kept by holding it: parts of
+    /// other repos with none added for `YIELD_NS` give way, the longest
+    /// idle first, and parts being added to do not.
+    #[test]
+    fn parts_not_added_to_give_way_when_the_room_is_short() {
+        let key = |repo: &str| (repo.to_string(), oid(ObjectType::Blob, repo.as_bytes()));
+        let held = |at_ns: u64| Held { object_type: ObjectType::Blob, size: PARTS_PER_REPO, bytes: vec![0u8; PARTS_PER_REPO as usize], at_ns, generation: 1 };
+        let now = 10 * YIELD_NS;
+        let mut parts: BTreeMap<(String, Oid), Held> = BTreeMap::new();
+        for (i, repo) in ["a", "b", "c", "d"].iter().enumerate() {
+            parts.insert(key(repo), held(now - i as u64));
+        }
+        assert_eq!(parts.values().map(|h| h.bytes.len() as u64).sum::<u64>(), PARTS_HELD);
+        let (repo, id) = key("e");
+        // All four added to just now: no room, in words the client waits on.
+        let e = room(&parts, &repo, &id, 1, now).unwrap_err();
+        assert!(e.contains("try again in a few minutes"), "{e}");
+        // Two idle past the wait: the longer idle gives way, and only it.
+        parts.get_mut(&key("b")).unwrap().at_ns = now - YIELD_NS;
+        parts.get_mut(&key("c")).unwrap().at_ns = now - 2 * YIELD_NS;
+        assert_eq!(room(&parts, &repo, &id, 1, now).unwrap(), vec![key("c")]);
+        // A repo's own parts are held to its own bound, as before.
+        let (a, other) = (key("a").0, oid(ObjectType::Blob, b"another"));
+        assert!(room(&parts, &a, &other, 1, now).unwrap_err().contains("would hold more than"));
     }
 
     /// What is read off a request's first line.

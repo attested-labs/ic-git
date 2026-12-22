@@ -99,25 +99,44 @@ site hosts are not pinned: each extension learns them, from 0.5.0
   acts. In Chrome this is static rule 18, a rule on a response header
   (Chrome 128 and later); in Firefox, the first header listener. Its
   canister is then read with the core's `readSiteHost`. It is a site
-  host only if a certified `read_state` shows the pinned git canister as
-  its only controller, and its own answer at `/.well-known/ic-git-site`
-  names a repo, a commit and that git canister. The core checks that
-  answer's certificate itself, so a gateway cannot pass one site off at
-  another's host.
+  host only if all three hold:
+  - a certified `read_state` shows the pinned git canister as its only
+    controller (H1);
+  - the module that state shows is the one the registry's
+    `ic-git#site-host` record names (H0, from core 1.5.0), the record
+    read as every record here is, through the two endpoints that must
+    agree;
+  - its own answer at `/.well-known/ic-git-site` names a repo, a commit
+    and that git canister (H2). The core checks that answer's
+    certificate itself, so a gateway cannot pass one site off at
+    another's host.
+
+  The module is what the other two rest on. Anyone can make a canister,
+  install a module of their own that certifies any repo's name and the
+  git canister's id, and set its controllers to the git canister: the
+  IC then certifies of it exactly what it certifies of a site host, but
+  for the module (the audit of 2026-12-21; packages before core 1.5.0
+  took such a canister for a site host and ran the repo's recorded page
+  at its origin, where every other answer is its maker's). ic-git's own
+  module takes the git canister's name from whoever installs it and its
+  content from its controllers alone, so a canister running it that
+  names the git canister was installed by the git canister. With no
+  record read, no canister is a site host.
 - **Covered.** A site host found so is known from then on, across
   restarts (`storage.local`), and covered as a pinned domain is:
   - its root (`/` or `/index.html`) is its repo's entrypoint, and every
     other page there runs no script;
-  - it gets the same stripped headers, and its service workers (and, in
-    Chrome, their caches) are cleared;
+  - it gets the same stripped headers;
   - there is no "open anyway".
 
   But the page is checked where it is: `verify` with `siteHost` reads
   the repo from the host's certified answer, the page from the host,
   and its objects from the git canister. Its pinned policy carries no
-  sandbox, so the page keeps its origin.
+  sandbox, so the page keeps its origin, and is added beside the policy
+  the site itself sends ("Both").
 
-  Its cookies are cleared when it is found: until then only its pages
+  What its origin kept from before is removed when it is found, once
+  ("What an origin kept from before"). Until then only its pages
   and frames lose the headers that act, not what they load (a favicon's
   cookie stays), and once it is covered no response of it may set one. Its other spellings are stopped, as the two hosts' are: the raw
   host, another gateway domain, a prefix, a trailing dot, a port. Frames
@@ -129,13 +148,36 @@ site hosts are not pinned: each extension learns them, from 0.5.0
   tab. Firefox holds the first answer and asks for the same address
   again, so nothing of that answer reaches the tab.
 - **Not one.** A canister that says it is an ic-git site but is not a
-  site host (another controller, or no certified answer) keeps running
+  site host (another controller, another module than the recorded one,
+  no record, or no certified answer) keeps running
   nothing, with a "!" badge. A canister another controller holds is not
-  read again for an hour; one that could not be read is read at the
-  next page.
+  read again for an hour; any other is read at the next page.
 - **Gone.** The ten-minute refresh reads the known ones again. It
   forgets one the git canister no longer controls alone (the host was
-  deleted, or its site's host turned off).
+  deleted, or its site's host turned off). One the git canister still
+  controls that no longer runs the recorded module stays covered: its
+  page is checked at every visit by the same three checks, and is
+  stopped while any fails, where a host forgotten would load as any
+  page does. So a canister a package before core 1.5.0 took for a site
+  host on two checks alone is stopped by this one, not released.
+- **A release.** A git canister release is a site host release: after
+  its own upgrade the git canister upgrades each host to the module it
+  carries, one at a time, and the authority sends the new
+  `ic-git#site-host` record once `ic-git#git` has gone out
+  (docs/LARGE_SITES.md, section 1). Between the two a genuine host
+  fails H0: upgraded before the record names its module, or not yet
+  upgraded when it does. Its page is stopped for that long, with the
+  stop page naming both hashes; nothing tells such a host from a
+  foreign one, so nothing is let through. How long: from a host's own
+  upgrade to the record being mined, whichever comes first. In the two
+  releases so far the record was mined one Sepolia block after
+  `ic-git#git` (VERIFIED.md), and the hosts' upgrades start as the git
+  canister's ends; the time between was not measured, and is expected
+  in minutes. It is longer when a record's send fails (tried again
+  after one minute, doubling to an hour, for about a day, then left to
+  an operator), when a host's upgrade fails (tried again each minute),
+  or when a host waits behind other hosts' copies. A page verified in
+  the last ten minutes stays as it is until its next check.
 
 What this cannot catch: a page whose header was stripped on the way, at
 a site host this browser has never seen. Nothing marks it, so it loads
@@ -143,11 +185,47 @@ as any page does. Once a host is known, it is covered whatever its pages
 say.
 
 A site host's backends are judged as any site's ("What the page talks
-to"), with the site host among them. `judge` calls a canister that the
-git canister alone controls a site host. It is approved when it runs the
-module the `ic-git#site-host` record names, and governed, with a warning,
-otherwise (a release under way). The module hashes come from records, so
+to"), with the site host among them. `judge` takes a canister that the
+git canister alone controls for a site host only by its module: approved
+when it runs the module the `ic-git#site-host` record names, blocked
+when it runs another or there is no record, and unreadable when the
+record cannot be read. Until core 1.5.0 the last two were allowed with a
+warning, as a release under way; that let a foreign canister handed to
+the git canister through. The module hashes come from records, so
 a site host release needs no extension release.
+
+### What an origin kept from before
+
+A page that ran at an origin before the extension covered it could have
+left anything there, and the checked page would read it back as its own:
+a saved RPC endpoint, a saved account, a cached answer. So when an
+origin of a site's own is first covered, what it keeps is removed, once:
+
+- **A site host**, when it is found (learned): after its rules and
+  content scripts are in place, every tab open at it loads again,
+  covered, and then its storage is removed.
+- **A pinned domain**, the first time a package that pins it runs:
+  at install or at the update that brings the pin.
+- **An origin a package before this one covered** (through 0.7.0 only
+  service workers, their caches and a site host's cookies were removed):
+  once, at the first start of a package with this change. So an update
+  to it signs the console out at `ic-git.com` once, and empties what a
+  site host's app kept.
+
+Removed: service workers, cookies, `localStorage` and IndexedDB in both;
+in Chrome also the Cache API's storage and the origin's file systems
+(`browsingData.remove` with `origins`); Firefox removes the Cache API's
+storage for no single host (`hostnames`). That it was done is kept in
+`storage.local` (`clearedDomains`, and `cleared` on each known site
+host), and it is never done again: what the checked page keeps after is
+its user's. A removal that fails is tried at the next start. Service
+workers at a pinned domain are still removed at every start, and when a
+page is found controlled, as before.
+
+Not removed: a tab's `sessionStorage`, which is the tab's and which no
+extension call reaches. A tab that held an unchecked page at the origin
+keeps it over the reload. And nothing is removed on the two shared
+hosts, where every site page is sandboxed and keeps nothing.
 
 Permissions: from 0.5.0 Chrome asks for `https://*.icp0.io/*`,
 `webRequest` (to hear a page's header) and `scripting`, so the update
@@ -171,7 +249,14 @@ that admits only that page's scripts and styles: inline ones by the
 sha256 of their text, external scripts by their `integrity` hashes, each
 integrity an inline import map gives (from core 1.4.0), and an empty
 `<style>` by the hash of the empty text, plus `object-src 'none'`,
-`frame-src 'none'`, `base-uri 'none'`. External
+`frame-src 'none'`, `base-uri 'none'` and, from core 1.5.0,
+`form-action 'self'`: markup put into a verified page cannot send a
+form, and what the user typed in it, to another origin (measurement 25;
+under the hosts' sandbox `'self'` is still the page's own address). The
+policy says nothing of what the page reads as data (`connect-src`,
+`img-src`, `default-src`): a verified app calls hosts of its own
+choosing, and which is not in its record (SECURITY.md, "Known
+residuals"). External
 stylesheets cannot be pinned (Chrome takes no hash for one, and a URL pins
 nothing once the markup can be altered), so a site inlines its CSS --
 ic-vote does at staging. Check E and `derivePolicy` are one walk over the
@@ -216,7 +301,10 @@ controllers, never ic-git's. For each canister:
 - **blocked** -- its one controller is ic-git, but no record approves the
   module it runs, or there is no record. The one case a verified page
   must not reach, since governance promised otherwise: the site fails
-  check G and the stop page names the canister and the two hashes.
+  check G and the stop page names the canister and the two hashes. Or
+  its one controller is the git canister, but it does not run the module
+  `ic-git#site-host` records ("Site hosts"): a canister handed to the
+  git canister, or a host in a release under way.
 - **immutable** -- nobody holds it: its code can never change. Allowed.
 - **ungoverned** -- anyone else holds it (an owner, ic-git among others;
   ic-git under a governor other than the pinned one, or one that has
@@ -332,7 +420,8 @@ the page the network delivered:
 1. A static rule (`extension/rules.json`) sets `script-src 'none'` and
    `frame-src 'none'` on every page under `/site/`. Once a site verifies, a higher-priority session rule
    replaces it with the site's pinned policy, with the canister's sandbox
-   on the host and without it at a pinned domain ("Both"). Unchecked or failed pages run
+   on the host; at a pinned domain and at a site host the rule appends
+   the pinned policy, with no sandbox, beside the site's own ("Both"). Unchecked or failed pages run
    no script, and the static rule outlives a browser restart. The same rule
    sets every such page's type to `text/html; charset=utf-8`, whatever the
    response said (measurement 15).
@@ -443,6 +532,28 @@ decoded as other text.
   Chrome happens to take them in. A pinned domain is an origin of its
   own already and gets no sandbox. `SITE_SANDBOX` in each worker is held
   to the canister's, word for word (`tools/extension-hosts-test.mjs`).
+- At an origin of a site's own (a pinned domain, a site host) the
+  policy the site sends stays, and the extension's is added beside it,
+  from the packages that carry core 1.5.0. A site host serves the
+  site's own headers from its `_headers` file (a policy among them,
+  with its `connect-src` or `frame-ancestors`), and a browser
+  enforces every policy a response carries, each on its own, so the
+  site's limits stand and the pinned policy still admits no script but
+  the checked page's. Before, both extensions replaced the header, and
+  a site's own limits were lost under the extension. Chrome: the pinned
+  rule's operation there is `append`, and the no-script policies the
+  lower-priority rules `set` on the same response do not apply beside it
+  (measurement 23). Firefox: the listener keeps the response's
+  `Content-Security-Policy` headers there and adds its own (measurement
+  24). On the two hosts the response's policy is still replaced: every
+  site there shares the host, the canister sends the sandbox and
+  nothing else, and a raw host's header is not certified. A
+  `Content-Security-Policy-Report-Only` header is another header, which
+  neither extension touches: it stays report-only. The extension does
+  not check the site's policy against the site's certified headers, so
+  on a lying path it is the liar's: it can stop part of the checked
+  page (a request, a script), as a liar can by refusing the request,
+  and can never admit what the pinned policy refuses.
 - The badge is a verdict on the page at the address the tab shows. When
   that address changes without a new load -- the page's own
   `history.pushState`, which loads nothing -- the verdict stands only at
@@ -607,19 +718,25 @@ given `--chrome` and `--firefox`, every case below in each browser.
     site, and on nothing else;
   - the dynamic rules for a known host, against each spelling of it,
     with and without Chrome's header rules;
-  - learning one, over stubbed browser APIs: stored, its rules and
-    content scripts made, its workers and cookies cleared, one read for
-    two pages; one that is not a site host not read again for an hour,
-    and an unreadable one read again;
+  - learning one, over stubbed browser APIs: read with the worker's two
+    endpoints, stored, its rules and content scripts made, one read for
+    two pages; what its origin kept removed once, after its rules are
+    made and its open tabs loaded again, never again after, and once for
+    a host an earlier package learned; one that is not a site host not
+    read again for an hour, and an unreadable one, or one running
+    another module, read again;
   - reading the known ones again, which forgets one the git canister no
-    longer controls alone;
+    longer controls alone, and keeps covered one whose module is not the
+    recorded one;
   - each worker's own reading of a site host's URLs, and Firefox's
     claims listener coming first;
   - and the manifests.
 - `tools/e2e-local.sh`, section "site hosts", reads the local site host
   that the git canister made with the core's `readSiteHost`, against
-  the replica's root key. The core takes it for a site host of that git
-  canister, and of no other.
+  the replica's root key, and a registry of its own that records the
+  module the build made (the local network has none). The core takes it
+  for a site host of that git canister, of no other, and not when the
+  record names another module.
 - The browser suites run their site host cases (above) at the first
   site host on mainnet, live since 2026-12-14, ic-vote's
   `jbylq-daaaa-aaaab-ahhla-cai`, which the core's `verify({ siteHost })`
@@ -640,6 +757,20 @@ given `--chrome` and `--firefox`, every case below in each browser.
     again, covered, with no cookie kept;
   - with `verify` stubbed too, the written page ran its pinned script at
     its own origin (not `null`), and Chrome's badge said OK.
+- `node tools/extension-own-origin-test.mjs --chrome <Chrome for
+  Testing> --firefox <firefox>` drives each package in its browser with
+  no network at all: every host resolves to the test's own server, and
+  no site verifies. At a site host and at the pinned domain (Chrome,
+  through the worker's own `pin()`, with `readSiteHost` stood in for so
+  that a host is learned): the pinned script runs and no other, a
+  request the site's own policy refuses is refused, its report-only
+  policy is only reported, a page no record covers runs nothing, and on
+  the shared host the response's policy is replaced. And the storage:
+  what the domain and the site host kept before they were covered is
+  gone, what is kept after stays, across a restart too. Firefox, whose
+  background a test cannot reach: the pinned domain's storage removed at
+  install, and the no-script policy beside the domain's own on a page
+  that does not verify. 18 cases in Chrome and 5 in Firefox.
 - `node tools/extension-hosts-test.mjs` holds both packages to the two
   hosts, offline: the no-script policy on every page and frame of each,
   at every path, with or without a user name in the URL, and HTML typing
@@ -655,7 +786,11 @@ given `--chrome` and `--firefox`, every case below in each browser.
   calls with the initiator taken as opaque, as a sandboxed page's is: its
   judged canisters allowed, every other blocked, nothing left once the
   tab leaves for another origin; and Firefox takes a call from a
-  null-principal document for one from the page its tab shows.
+  null-principal document for one from the page its tab shows. And the
+  origins of a site's own: the pinned policy appended (Chrome) or added
+  beside the response's (Firefox) at a domain and a site host, set in
+  its place on the hosts, a report-only policy left as it came; and a
+  pinned domain's storage removed once by each worker, never again.
 - `node tools/loader-test.mjs` covers the core, check E and `derivePolicy`
   on fixed pages (the canister's test cases, mirrored), that the two agree
   on every one, and that every copy of the core is in step with
@@ -801,6 +936,47 @@ sources only, shaped as `derivePolicy` shapes it
     taken and enforced in Chrome: a pinned inline script runs, and an
     unpinned one does not. Curve's pinned page derives a policy of about
     36 KB.
+
+Measured on 2026-12-21, in Chrome for Testing 159.0.8154.59 and Firefox
+162.0.1, headless, each package unpacked, every host answered by a local
+server (`tools/extension-own-origin-test.mjs`; 25 with
+`tools/pinned-policy-test.mjs`):
+
+23. In Chrome, a `modifyHeaders` rule that appends a
+    `Content-Security-Policy` to a main frame's response leaves the
+    response's own policy in place, and both are enforced: under a
+    session rule appending a policy of one script hash, on a response
+    carrying `connect-src 'self'`, the hashed inline script runs,
+    another does not (the violation names the appended policy), and a
+    fetch to another origin is refused (the violation names the
+    response's). Rules of lower priority that `set` the same header do
+    not apply beside it, in any ruleset: static rule 10 (at the pinned
+    domain), static rule 18 and the site hosts' dynamic rule (at a site
+    host) each set the no-script policy on that response at priority 1,
+    and the hashed script still runs. Where
+    only they match (another page of the origin) no script runs. A
+    `Content-Security-Policy-Report-Only: script-src 'none'` on the same
+    response is reported (`disposition: report`) and not enforced. A
+    rule that sets the header, as on the hosts, replaces the response's:
+    a `connect-src 'none'` sent there is gone.
+24. In Firefox, a blocking `onHeadersReceived` listener that returns the
+    response's own `Content-Security-Policy` header and one more has
+    both enforced: on a page at the pinned domain that does not verify,
+    an inline script is refused (the violation names the no-script
+    policy) and a fetch to another origin is refused (it names the
+    domain's `connect-src 'self'`); the domain's report-only policy is
+    not enforced.
+25. `form-action 'self'` in both: a form the page's code adds and sends
+    to its own origin goes, and one to another origin is refused
+    (`securitypolicyviolation`, `form-action`). Under the hosts'
+    sandbox, where the page's origin is opaque, `'self'` is still the
+    page's address: the same two results.
+26. `browsingData.remove` for one origin (Chrome, `origins`) or host
+    (Firefox, `hostnames`) removes what a page there kept:
+    `localStorage`, an IndexedDB database and a cookie set before the
+    extension was there are gone at the first visit after. In Chrome,
+    `localStorage` set after that is still there when the extension's
+    rules are made again and after the browser is started again.
 
 ## The extension's own package, on chain
 
@@ -986,10 +1162,19 @@ permission. The live suites passed, strict: Chrome 79/79, Firefox
   where it leads (a rule sees the request it leads to, not the redirect),
   and keeps the domain's headers but those it strips. Writing the
   recorded page's headers in place of the domain's would take the git
-  canister's response headers into the check.
+  canister's response headers into the check. The same holds of the
+  policy a site sends at an origin of its own, kept beside the pinned
+  one unchecked ("Both"): checking it against the commit's `_headers`
+  file would bind it to the record.
 - The console at its home trusts what its origin keeps (the principal in
   `localStorage`) and reads its provenance from its own origin: at the
   domain both are the domain's. A hijacked domain never runs the console
-  under the extension, but one the user ran it at without the extension
-  could have left a principal there. The console should keep nothing at
-  its home it does not check again.
+  under the extension, and what the origin kept from before the
+  extension covered it is removed once ("What an origin kept from
+  before"). What is left: a tab's `sessionStorage`, and a browser
+  profile the extension was taken out of and put back. The console
+  should keep nothing at its home it does not check again.
+- What a verified page reads as data is not bound to its record
+  (SECURITY.md, "Known residuals"): a manifest of the hosts a page may
+  reach, named by the record and written into the pinned policy, is the
+  design question.

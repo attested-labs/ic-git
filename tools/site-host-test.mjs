@@ -4,7 +4,8 @@
 // stand-in IC whose certificates this test signs with a root key of its
 // own (passed as `rootKey`, as a replica's would be):
 //   - a site host: its certified state shows the git canister its only
-//     controller, and its certified answer at /.well-known/ic-git-site
+//     controller and the module the ic-git#site-host record names, and its
+//     certified answer at /.well-known/ic-git-site
 //     names the repo, the commit and that git canister; verify then checks
 //     its page as a page is checked on the git canister's host, with the
 //     objects read from the git canister, and pins no sandbox;
@@ -16,10 +17,16 @@
 //     an expression it does not take; a git canister other than the pinned
 //     one; and a canister someone else controls, alone or beside the git
 //     canister;
+//   - a canister the git canister alone controls that runs another module
+//     than the recorded one is no site host, whatever its certified answer
+//     says (the audit of 2026-12-21: anyone can install a module of their
+//     own that names any repo and the git canister, and hand the canister
+//     over); nor is any canister while there is no record, or none can be
+//     read;
 //   - an uncertified header added on the way does not matter;
 //   - judge: a site host running the module ic-git#site-host records is
-//     approved, one running another, or with no record, is allowed and
-//     warned (a release under way);
+//     approved; one running another, or with no record, is blocked; one
+//     whose record cannot be read is unreadable;
 //   - and the real module's replies, captured from a local replica
 //     (tools/vectors/site_host_local.json: its read_state and its
 //     http_request answer at /.well-known/ic-git-site, signed by that
@@ -228,8 +235,10 @@ function provider(records) {
 
 // --- the stand-in IC and gateway.
 const PAGE_URL = 'https://' + HOST + '.icp0.io/';
-const MODULE = 'ab'.repeat(32);
-function world({ controllers = [GIT_B], module = MODULE, answer = wellKnown(), page = PAGE, redirect = null, records = {} } = {}) {
+const MODULE = 'ab'.repeat(32), FOREIGN = 'ee'.repeat(32), RELEASE = 'd'.repeat(40);
+// `hostRecord`: the module ic-git#site-host records (null: no record).
+// `registry`: 'down' for a registry that cannot be read.
+function world({ controllers = [GIT_B], module = MODULE, answer = wellKnown(), page = PAGE, redirect = null, records = {}, hostRecord = MODULE, registry = 'up' } = {}) {
   const state = certificate([['controllers', leaf(enc(controllers))], ['module_hash', leaf(unhex(module))]]);
   const reply = (b, status = 200) => ({ ok: status === 200, status, redirected: false, url: '', arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
   const replied = arg => reply(enc({ status: 'replied', reply: { arg } }));
@@ -246,7 +255,10 @@ function world({ controllers = [GIT_B], module = MODULE, answer = wellKnown(), p
     throw new Error('unexpected query ' + id + ' ' + content.method_name);
   };
   const sitePage = hex(sha256(PAGE));
-  return { fetch, rootKey: ROOT_KEY, now: NOW, provider: provider({ [REPO + '#site']: record(SITE_COMMIT, sitePage), ...records }), providerName: 'test' };
+  const held = { [REPO + '#site']: record(SITE_COMMIT, sitePage), ...(hostRecord ? { 'ic-git#site-host': record(RELEASE, hostRecord) } : {}), ...records };
+  const reads = registry === 'down' ? { request: async () => { throw new Error('the endpoint is down'); } } : provider(held);
+  // providerOnly: no test here reads the registry over the network.
+  return { fetch, rootKey: ROOT_KEY, now: NOW, provider: reads, providerOnly: true, providerName: 'test' };
 }
 
 let passed = 0;
@@ -267,18 +279,18 @@ async function refused(m, opts, id, why) {
   const r = await V.readSiteHost(HOST, world());
   assert.equal(failed(r), null);
   assert.deepEqual([r.siteHost, r.repo, r.commit, r.controllers, r.moduleHash], [true, REPO, COMMIT, [GIT], MODULE]);
-  assert.deepEqual(r.checks.map(c => c.id), ['H1', 'H2']);
-  pass('a site host: the git canister its only controller, and its certified answer names ' + REPO + ' at ' + COMMIT.slice(0, 12));
+  assert.deepEqual(r.checks.map(c => c.id), ['H1', 'H0', 'H2']);
+  pass('a site host: the git canister its only controller, the recorded module, and its certified answer names ' + REPO + ' at ' + COMMIT.slice(0, 12));
 }
 {
   const r = await V.verify({ siteHost: HOST, ...world({ answer: wellKnown({ info: { repo: REPO, commit: SITE_COMMIT, git_canister: GIT } }) }) });
   assert.equal(failed(r), null, JSON.stringify(r.checks));
   assert.equal(r.verified, true);
-  assert.deepEqual(r.checks.map(c => c.id), ['H1', 'H2', 'R', 'B', 'D', 'E']);
+  assert.deepEqual(r.checks.map(c => c.id), ['H1', 'H0', 'H2', 'R', 'B', 'D', 'E']);
   assert.deepEqual([r.repo, r.key, r.host, r.siteHost, r.url, r.path], [REPO, REPO + '#site', GIT, HOST, PAGE_URL, 'index.html']);
   assert.ok(r.policy.startsWith("script-src 'sha256-"), r.policy);
   assert.ok(!/sandbox/.test(r.policy), 'no sandbox at an origin of its own');
-  pass('verify at a site host: H1 H2 R B D E, objects from the git canister, its policy with no sandbox');
+  pass('verify at a site host: H1 H0 H2 R B D E, objects from the git canister, its policy with no sandbox');
 }
 {
   // The host still serves the commit before; the page is the same.
@@ -312,6 +324,30 @@ async function refused(m, opts, id, why) {
   pass('verify stops at H1 for a canister that is no site host');
 }
 
+// --- a foreign canister handed to the git canister (the audit of
+// 2026-12-21, H1). Its module is its author's: it certifies, validly,
+// that it serves this repo at this commit for the pinned git canister, and
+// its controllers were then set to the git canister alone. Everything the
+// IC certifies about it is what a site host's certificate shows, but for
+// the module.
+{
+  const foreign = () => world({ module: FOREIGN, answer: wellKnown({ info: { repo: REPO, commit: SITE_COMMIT, git_canister: GIT } }) });
+  await refused('a foreign module in a canister handed to the git canister, certifying this repo\'s name', foreign(), 'H0', /runs module eeeeeeeeeeeeeeee\.\.\., where ic-git#site-host records abababababababab\.\.\. \(commit dddddddddddd\): not ic-git's site host module/);
+  const r = await V.verify({ siteHost: HOST, ...foreign() });
+  assert.equal(r.verified, false);
+  assert.deepEqual(r.checks.map(c => [c.id, c.ok]), [['H1', true], ['H0', false]]);
+  assert.equal(r.policy, undefined, 'no policy for it');
+  pass('verify stops at H0 for it: its page, the recorded one or not, is not verified at its origin');
+}
+await refused('any canister while the registry holds no ic-git#site-host record', world({ hostRecord: null }), 'H0', /holds no ic-git#site-host record/);
+await refused('...or while the record cannot be read', world({ registry: 'down' }), 'H0', /record could not be read \(test read failed: the endpoint is down\)/);
+{
+  // A record on another chain is no record: the wallet says it is elsewhere.
+  const w = world();
+  const elsewhere = { request: async a => a.method === 'eth_chainId' ? '0x1' : w.provider.request(a) };
+  await refused('...or is read on another chain', { ...w, provider: elsewhere }, 'H0', /is on chain 1, not/);
+}
+
 // --- each way the answer, the certificate or the state can lie.
 await refused('a canister someone else controls', world({ controllers: [OTHER_B] }), 'H1', /no site host of the git canister/);
 await refused('...or beside the git canister', world({ controllers: [GIT_B, OTHER_B] }), 'H1', /no site host/);
@@ -342,29 +378,38 @@ await refused('an answer with a streaming strategy (a func the core does not rea
 await refused('an answer naming no commit', world({ answer: wellKnown({ info: { repo: REPO, commit: null, git_canister: GIT } }) }), 'H2', /no repo and commit/);
 
 // --- judge: the site host as a backend, held to ic-git#site-host.
-const judged = async (records, module = MODULE) => (await V.checkBackends(REPO, { ...world({ module, records }), canisters: [HOST] })).backends[0];
+const judged = async opts => (await V.checkBackends(REPO, { ...world(opts), canisters: [HOST] })).backends[0];
 {
-  const b = await judged({ 'ic-git#site-host': record('d'.repeat(40), MODULE) });
+  const b = await judged({});
   assert.deepEqual([b.kind, b.ok, b.warn], ['approved', true, false], b.detail);
   pass('a site host running the module ic-git#site-host records is approved -- ' + b.detail);
 }
 {
-  const b = await judged({ 'ic-git#site-host': record('d'.repeat(40), 'cd'.repeat(32)) });
-  assert.deepEqual([b.kind, b.ok, b.warn], ['governed', true, true], b.detail);
-  assert.match(b.detail, /a release under way/);
-  pass('one running another module is allowed and warned -- ' + b.detail);
+  const b = await judged({ module: FOREIGN });
+  assert.deepEqual([b.kind, b.ok, b.warn], ['blocked', false, false], b.detail);
+  assert.match(b.detail, /controlled by the git canister alone, but runs module eeeeeeeeeeeeeeee.*not ic-git's site host module/);
+  pass('a canister the git canister controls running another module is blocked -- ' + b.detail);
+  const r = await V.checkBackends(REPO, { ...world({ module: FOREIGN }), canisters: [HOST] });
+  assert.deepEqual([r.ok, r.warn, r.allowed, r.check.ok], [false, false, [], false]);
+  pass('...so check G fails, and no call to it is allowed');
 }
 {
-  const b = await judged({});
-  assert.deepEqual([b.kind, b.ok, b.warn], ['governed', true, true], b.detail);
+  const b = await judged({ hostRecord: null });
+  assert.deepEqual([b.kind, b.ok, b.warn], ['blocked', false, false], b.detail);
   assert.match(b.detail, /holds no ic-git#site-host record/);
-  pass('one with no record is allowed and warned -- ' + b.detail);
+  pass('one with no record is blocked -- ' + b.detail);
 }
 {
-  const r = await V.checkBackends(REPO, { ...world({ records: { 'ic-git#site-host': record('d'.repeat(40), MODULE) } }), canisters: undefined, siteHost: HOST, host: GIT,
+  const b = await judged({ registry: 'down' });
+  assert.deepEqual([b.kind, b.ok, b.warn], ['unreadable', false, false], b.detail);
+  assert.match(b.detail, /record could not be read/);
+  pass('one whose record cannot be read is unreadable, and not allowed -- ' + b.detail);
+}
+{
+  const r = await V.checkBackends(REPO, { ...world(), canisters: undefined, siteHost: HOST, host: GIT,
     fetch: async (url, init) => /\/api\/demo\/info$/.test(url) ? { ok: true, json: async () => ({}) } : world().fetch(url, init) }).catch(e => e);
   assert.ok(!(r instanceof Error), String(r));
-  assert.ok(r.backends.some(b => b.canister === HOST), 'the site host is among the judged');
+  assert.deepEqual(r.backends.filter(b => b.canister === HOST).map(b => b.kind), ['approved'], 'the site host is among the judged');
   pass('checkBackends judges the site host the page is at (siteHost)');
 }
 
@@ -377,7 +422,9 @@ const judged = async (records, module = MODULE) => (await V.checkBackends(REPO, 
     const b = unhex(h);
     return { ok: true, status: 200, arrayBuffer: async () => b.buffer };
   };
-  const opts = alter => ({ fetch: replies(alter), rootKey: cap.root_key, git: cap.git, now: cap.time + 1000 });
+  // The registry of this test, recording the module the replica ran.
+  const recorded = module => ({ provider: provider({ 'ic-git#site-host': record(RELEASE, module) }), providerOnly: true, providerName: 'test' });
+  const opts = (alter, module = cap.module_hash) => ({ fetch: replies(alter), rootKey: cap.root_key, git: cap.git, now: cap.time + 1000, ...recorded(module) });
   const r = await V.readSiteHost(cap.canister, opts(h => h));
   assert.equal(failed(r), null);
   assert.deepEqual([r.siteHost, r.repo, r.commit, r.moduleHash, r.controllers], [true, cap.repo, cap.commit, cap.module_hash, [cap.git]]);
@@ -388,6 +435,10 @@ const judged = async (records, module = MODULE) => (await V.checkBackends(REPO, 
   assert.equal(bad.siteHost, false);
   assert.match(failed(bad), /^H2: its answer is not the one its certificate covers/);
   pass('...and refused with the repo\'s name changed in its body -- ' + failed(bad));
+  const old = await V.readSiteHost(cap.canister, opts(h => h, MODULE));
+  assert.equal(old.siteHost, false);
+  assert.match(failed(old), /^H0: it runs module /);
+  pass('...and while the record names another module (a release under way) -- ' + failed(old));
 }
 
 console.log(`\nsite host reader: ${passed} checks passed`);

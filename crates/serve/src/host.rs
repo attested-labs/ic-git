@@ -108,6 +108,37 @@ pub const WELL_KNOWN: &str = "/.well-known/ic-git-site";
 /// canister lists it there.
 pub const DOMAINS: &str = "/.well-known/ic-domains";
 
+/// Whether a page's URL (`Page::url`, the path after the first `/`) is
+/// one a site host answers itself, or is under one: `WELL_KNOWN` and
+/// `DOMAINS`. A commit's file there is no page of the site. The git
+/// canister sends none (site_hosts.rs `pages`), and a host certifies and
+/// serves none whatever it is sent (canisters/site serve.rs), each
+/// without leaning on the other.
+///
+/// Until 2026-12 such a file was certified at its URL beside the host's
+/// own answer, under the same expression. The host never served it (its
+/// own answers are routed first), but the leaf was in the tree: a
+/// replica that lies could answer `/.well-known/ic-git-site` with the
+/// file and a witness for it, and a verifier that reads the host's repo
+/// and commit there took the host for another repo's (an audit medium).
+///
+/// The URL is compared as the serving looks a page up: by the request's
+/// path percent-decoded (`crate::request_path`), in the case it is
+/// written in. A URL that only decodes to one of the two is refused with
+/// them, so no reading of a path finds a tenant's file there. Under one
+/// counts too: a directory of the name is answered at the bare URL (its
+/// index.html), and nothing of a site belongs below an answer of the
+/// host's.
+pub fn reserved(url: &str) -> bool {
+    let own = |url: &str| {
+        [WELL_KNOWN, DOMAINS].iter().any(|own| {
+            let own = &own[1..];
+            url.strip_prefix(own).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    };
+    own(url) || urlencoding::decode(url).is_ok_and(|decoded| own(&decoded))
+}
+
 /// The most domains a site has (the git canister's limit,
 /// `MAX_SITE_DOMAINS`), and so the most a site host takes.
 pub const MAX_DOMAINS: usize = 8;
@@ -135,6 +166,28 @@ pub fn domains_file(domains: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hosts_own_urls_are_no_page_s() {
+        for url in [
+            ".well-known/ic-git-site",
+            ".well-known/ic-domains",
+            ".well-known/ic-git-site/",
+            ".well-known/ic-git-site/index.html",
+            ".well-known/ic-domains/x/y",
+            ".well-known/ic-git%2Dsite",
+            ".well-known%2Fic-domains",
+            "%2Ewell-known/ic-domains/",
+        ] {
+            assert!(reserved(url), "{url}");
+        }
+        // Anything else under .well-known is the site's, and so is a name
+        // that only starts as one of the two, or differs in case (the
+        // serving matches a path as it is written).
+        for url in ["", "index.html", ".well-known", ".well-known/", ".well-known/walletconnect.txt", ".well-known/ic-git-site.json", ".well-known/ic-domainsx", ".Well-Known/ic-git-site", "a/.well-known/ic-git-site", "%FF"] {
+            assert!(!reserved(url), "{url}");
+        }
+    }
 
     #[test]
     fn the_manifest_is_its_pages_in_order() {

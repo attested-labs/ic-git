@@ -12,7 +12,8 @@
 //! first at the URL's own entry, each next one with the request's `Range`
 //! and method in its hash. No sandbox: the origin is the site's own. The
 //! site's own headers come from its `_headers` (`ic_git_serve::headers`),
-//! and every one of them is certified.
+//! over the ones every answer has (`headers::DEFAULTS`), and every one of
+//! them is certified.
 //!
 //! A commit is certified in a tree of its own, in steps of one message's
 //! budget, and served once the tree is whole; until then the commit
@@ -22,7 +23,7 @@ use crate::store::{self, Release};
 use candid::Principal;
 use ic_dev_kit_rs::http::HttpResponse;
 use ic_git_serve::headers::{self, SITE_HOST_HEADERS};
-use ic_git_serve::host::{Page, DOMAINS, WELL_KNOWN};
+use ic_git_serve::host::{reserved, Page, DOMAINS, WELL_KNOWN};
 use ic_git_serve::{cert, chunk_asked, chunk_count, CHUNK, FALLBACK_PAGE, HEADERS_FILE, MAX_BODY};
 use ic_http_certification::{
     DefaultFullCelExpression, DefaultResponseOnlyCelExpression, HttpCertification, HttpCertificationPath,
@@ -71,11 +72,18 @@ pub struct Served {
 
 impl Served {
     /// The commit, served, or why it cannot be: two pages at one URL, a
-    /// blob not here, a `_headers` out of form.
+    /// blob not here, a `_headers` out of form. A page at a URL the host
+    /// answers itself (`host::reserved`) is no page here: it is left out
+    /// of what is served and of what is certified (`insert_page`), and
+    /// the commit is taken without it, so a repo that carries such a file
+    /// (an `ic-domains` from another host, say) still deploys.
     pub fn new(rel: Release, git_canister: Option<Principal>) -> Result<Served, String> {
         let mut by_url = BTreeMap::new();
         let mut rules = Vec::new();
         for (i, p) in rel.pages.iter().enumerate() {
+            if reserved(&p.url) {
+                continue;
+            }
             if !store::has(&p.oid, p.size) {
                 return Err(format!("blob {} of /{} is not here", hex::encode(&p.oid), p.url));
             }
@@ -102,13 +110,19 @@ impl Served {
     fn page_answer(&self, page: &Page, chunk: usize, body: Vec<u8>) -> HttpResponse {
         let res = ic_git_serve::file_answer(&page.path, page.size as usize, chunk, body);
         let mut res = ic_git_serve::provenance(res, &self.rel.repo, &self.rel.commit, page.path.clone());
+        headers::defaults(&mut res);
         headers::apply(&mut res, &headers::for_url(&self.rules, &format!("/{}", page.url)));
         cert::set_expression(&mut res, if chunk == 0 { cel_text() } else { chunk_text() });
         res
     }
 
     /// The site's answer at every path it has no page at: its fallback
-    /// page, or the 404, with the headers of `/200.html` either way.
+    /// page, or the 404, with the headers of `/200.html` either way. It
+    /// is one answer, certified once at the root wildcard for every path
+    /// it is given at, so its headers cannot be those of the path asked:
+    /// a rule for `/app/*` does not reach a deep link under `/app/` that
+    /// is answered with the fallback. A site writes the headers its
+    /// fallback needs under `/*` (docs/TENANCY.md, "Site hosts").
     fn miss(&self, with_body: bool) -> (HttpResponse, [u8; 32]) {
         if let Some(i) = self.fallback {
             let page = &self.rel.pages[i];
@@ -116,6 +130,7 @@ impl Served {
             return (self.page_answer(page, 0, body), stored_hash(page, 0));
         }
         let mut res = ic_git_serve::response(404, "text/plain", b"not found in site bundle\n".to_vec());
+        headers::defaults(&mut res);
         headers::apply(&mut res, &headers::for_url(&self.rules, &format!("/{FALLBACK_PAGE}")));
         cert::set_expression(&mut res, cel_text());
         let hash = Sha256::digest(&res.body).into();
@@ -131,6 +146,7 @@ impl Served {
         })
         .to_string();
         let mut res = ic_git_serve::response(200, "application/json", body.into_bytes());
+        headers::defaults(&mut res);
         cert::set_expression(&mut res, cel_text());
         res
     }
@@ -140,6 +156,7 @@ impl Served {
 /// the git canister cleared the host (`clear`).
 fn no_commit() -> HttpResponse {
     let mut res = ic_git_serve::response(404, "text/plain", b"this site host serves no commit\n".to_vec());
+    headers::defaults(&mut res);
     cert::set_expression(&mut res, cel_text());
     res
 }
@@ -154,6 +171,7 @@ fn domains_answer() -> HttpResponse {
 fn domains_answer_of(domains: &[String]) -> HttpResponse {
     let body = ic_git_serve::host::domains_file(domains);
     let mut res = ic_git_serve::response(200, "text/plain", body.into_bytes());
+    headers::defaults(&mut res);
     cert::set_expression(&mut res, cel_text());
     res
 }
@@ -173,8 +191,13 @@ fn entry<'a>(path: &'a HttpCertificationPath<'a>, c: &'a HttpCertification) -> H
 }
 
 /// Every entry of a page: the URL's own, and one for each next chunk and
-/// method.
+/// method. None for the headers file, which is not served, and none at a
+/// URL the host answers itself (`host::reserved`): the only entries at
+/// those are the host's own (`insert_fixed`).
 fn insert_page(tree: &mut HttpCertificationTree, served: &Served, page: &Page) {
+    if page.url == HEADERS_FILE || reserved(&page.url) {
+        return;
+    }
     let url = format!("/{}", page.url);
     let path = HttpCertificationPath::exact(url.clone());
     for i in 0..chunk_count(page.size as usize) {
@@ -396,10 +419,7 @@ fn step(limit: u64) -> Option<bool> {
             if spent(limit) {
                 return Some(false);
             }
-            let page = &build.served.rel.pages[build.at];
-            if page.url != HEADERS_FILE {
-                insert_page(&mut build.tree, &build.served, page);
-            }
+            insert_page(&mut build.tree, &build.served, &build.served.rel.pages[build.at]);
             build.at += 1;
             #[cfg(not(target_arch = "wasm32"))]
             TAKEN.with(|t| t.set(t.get() + 1));
@@ -540,6 +560,12 @@ pub fn certified(path: &str, method: &str, range: Option<&str>) -> bool {
         t.insert(&e);
         shown && held
     })
+}
+
+/// The root of the tree served: what the certified data is (tests).
+#[cfg(test)]
+pub fn root_for_tests() -> [u8; 32] {
+    TREE.with(|t| t.borrow().root_hash())
 }
 
 /// Whether the tree holds an entry for `res` as the answer at `path`

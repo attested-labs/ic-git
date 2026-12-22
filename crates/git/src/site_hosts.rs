@@ -668,13 +668,19 @@ pub async fn turn_off(repo: &str) -> Result<u64, String> {
 }
 
 /// The pages of the site as this canister serves it, for its host, and
-/// the commit they are; `None` when the site serves nothing.
+/// the commit they are; `None` when the site serves nothing. A file at a
+/// URL the host answers itself (`/.well-known/ic-git-site`,
+/// `/.well-known/ic-domains`: `ic_git_serve::host::reserved`) is no page
+/// of the site there and is not sent, nor its blob: the manifest the host
+/// is given is of the pages left, and the host leaves such a page out on
+/// its side too, whatever it is sent.
 pub fn pages(repo: &str) -> Result<Option<(String, Vec<Page>)>, String> {
     let bundle = crate::site::bundle(repo, MAX_PAGES).map_err(|()| format!("{repo}'s site is past what one walk of its bundle reads"))?;
     let Some(commit) = bundle.commit() else { return Ok(None) };
     let pages = bundle
         .pages
         .iter()
+        .filter(|p| !ic_git_serve::host::reserved(&p.sub))
         .filter_map(|p| {
             let o = store::get_object_stored(p.oid()).filter(|o| o.object_type == store::ObjectType::Blob)?;
             Some(Page { url: p.sub.clone(), path: p.path().to_string(), oid: ByteBuf::from(p.oid().as_slice().to_vec()), size: u64::from(o.size) })

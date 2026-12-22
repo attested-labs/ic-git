@@ -43,6 +43,27 @@ pub struct Request {
     op: Option<upload::Op>,
 }
 
+/// The most commands one push may carry. Each is work before the charge
+/// (a ref read, and the walks its tip asks for) and after it, where
+/// nothing is metered (`handle`: the ref read again and written, a line
+/// of the report, the repo's pull requests looked at): a request of 2
+/// MiB holds some twenty thousand command lines, and the work of a push
+/// should be that of what it brings. 500 is more than a push of a
+/// working repo names (git sends a command only for a ref that changes;
+/// the upload tool and the end-to-end pass send one), a mirror of a repo
+/// with more branches and tags than that goes in several pushes, and it
+/// keeps the unmetered part of a push to a few hundred ref writes. A
+/// request past it is refused where it is read (`parse_request`), as one
+/// that does not parse is.
+pub const MAX_COMMANDS: usize = 500;
+
+fn too_many(commands: usize) -> Result<(), String> {
+    match commands > MAX_COMMANDS {
+        true => Err(format!("a push of {commands} refs: the most one push sets or deletes is {MAX_COMMANDS}; push them in several")),
+        false => Ok(()),
+    }
+}
+
 pub fn parse_request(body: &[u8]) -> Result<Request, String> {
     let (lines, pack_start) = parse_pkt_lines(body)?;
     if let Some(op) = lines.first().and_then(|l| upload::parse_op(l)) {
@@ -65,6 +86,7 @@ pub fn parse_request(body: &[u8]) -> Result<Request, String> {
             // Capabilities ride after NUL on the first command line.
             let line = line.split_once('\0').map_or(line, |(cmd, _caps)| cmd);
             commands.push(parse_command(line)?);
+            too_many(commands.len())?;
         }
         return Ok(Request { commands, cert: None, pack_start, op: None });
     }
@@ -74,6 +96,7 @@ pub fn parse_request(body: &[u8]) -> Result<Request, String> {
         .position(|l| l.as_slice() == b"push-cert-end\n")
         .ok_or("push certificate without push-cert-end")?;
     let cert = signed_push::parse_cert(&lines[1..end].concat())?;
+    too_many(cert.commands.len())?;
     let commands = cert
         .commands
         .iter()
@@ -136,10 +159,12 @@ struct Walk<'a> {
     repo: &'a str,
     /// Where the objects are read: the push's pack, then the store.
     objects: pack::Objects<'a>,
-    /// Objects known to be whole: the history the repo's refs reach, read
-    /// at the first command that needs it (a push of deletes never
-    /// does), and what this push's commands have walked since.
-    known: Option<BTreeSet<Oid>>,
+    /// Objects known to be whole, each with the type it is stored as: the
+    /// history the repo's refs reach, read at the first command that
+    /// needs it (a push of deletes never does), and what this push's
+    /// commands have walked since. The type is what `check_one` asks of
+    /// a branch's tip, so no tip is read a second time to learn it.
+    known: Option<std::collections::BTreeMap<Oid, ObjectType>>,
     /// What is left of `ANCESTRY_WALK`.
     ancestry: usize,
     /// The refs as the push's commands checked so far would leave them:
@@ -195,8 +220,11 @@ impl<'a> Walk<'a> {
             self.ancestry -= 1;
             work(0)?;
             // The type is read off the stored value, so a blob a ref is
-            // moved to is not inflated to learn it is no commit.
-            if let Some(stored) = self.objects.get(&oid).filter(|s| s.object_type == ObjectType::Commit) {
+            // moved to is not inflated to learn it is no commit. The
+            // value's bytes are work whatever its type: it is read whole.
+            let Some(stored) = self.objects.get(&oid) else { continue };
+            work(stored.zlib().len())?;
+            if stored.object_type == ObjectType::Commit {
                 if let Ok(refs) = object::commit_refs(&stored.content_metered(work)?) {
                     queue.extend(refs.parents);
                 }
@@ -231,7 +259,16 @@ fn still_applies(repo: &str, cmd: &Command, current: Option<Oid>) -> Result<(), 
 /// the whole push. A verdict holds when the command is applied, if its
 /// ref has not moved since (`still_applies`): what it found in the store
 /// stays there, since nothing is ever taken out of it.
+///
+/// The meter is asked at every command, before anything is read for it.
+/// Until 2026-12 a command whose tip an earlier one had walked never
+/// reached the meter (the walk stops at once at a known tip), and each
+/// read that tip's whole stored value to learn its type: a few kilobytes
+/// of commands naming new branches at one large commit read it hundreds
+/// of times over, unseen, and could take the message past its limit
+/// before the charge (an audit high).
 fn check_command(walk: &mut Walk, cmd: &Command, work: &mut store::Work) -> Result<Result<(), String>, String> {
+    work(0)?;
     let verdict = check_one(walk, cmd, work)?;
     if verdict.is_ok() {
         walk.refs.insert(cmd.refname.clone(), cmd.new);
@@ -252,12 +289,15 @@ fn check_one(walk: &mut Walk, cmd: &Command, work: &mut store::Work) -> Result<R
     }
     // Branch tips must be commits (git refuses e.g. `push <blob>:refs/heads/x`;
     // an advertised head that isn't a commit breaks clone/fetch clients).
+    // The type is the one the walks read it as (`Walk::known`): the tip
+    // is among what is known once it is connected, and its value is not
+    // read here.
     if cmd.refname.starts_with("refs/heads/") {
-        let tip = walk.objects.get(&new).expect("connectivity checked");
-        if tip.object_type != ObjectType::Commit {
+        let tip_type = walk.known.as_ref().and_then(|k| k.get(&new)).copied().expect("connectivity checked");
+        if tip_type != ObjectType::Commit {
             return Ok(Err(format!(
                 "branch tip must be a commit, not a {}",
-                tip.object_type.as_str()
+                tip_type.as_str()
             )));
         }
     }
@@ -804,16 +844,16 @@ mod tests {
         // A fast-forward, and a second ref on top of what the first brought.
         check_command(&mut walk, &cmd(Some(line[5]), line[8], &branch), &mut free).unwrap().unwrap();
         let known = walk.known.clone().unwrap();
-        assert!(line[..=8].iter().all(|c| known.contains(c)) && !known.contains(&line[9]));
+        assert!(line[..=8].iter().all(|c| known.contains_key(c)) && !known.contains_key(&line[9]));
         check_command(&mut walk, &cmd(None, line[11], "refs/heads/next"), &mut free).unwrap().unwrap();
-        assert!(walk.known.as_ref().unwrap().contains(&line[11]));
+        assert!(walk.known.as_ref().unwrap().contains_key(&line[11]));
         // A commit whose tree the store does not hold is missing objects,
         // whatever is known beside it, and adds nothing to what is known.
         let absent = Oid::try_from([7u8; 20].as_slice()).unwrap();
         let broken = commit("broken", &absent, Some(&line[11]));
         let e = check_command(&mut walk, &cmd(None, broken, "refs/heads/broken"), &mut free).unwrap().unwrap_err();
         assert!(e.contains("missing objects"), "{e}");
-        assert!(!walk.known.as_ref().unwrap().contains(&broken));
+        assert!(!walk.known.as_ref().unwrap().contains_key(&broken));
 
         // The fast-forward checks: the tip a push builds on is met first,
         // so it costs the commits the push adds.
@@ -957,5 +997,136 @@ mod tests {
             ..cmd
         };
         assert!(check_command(&mut Walk::new("tip-check", pack::Objects::STORE), &cmd, &mut |_| Ok(())).unwrap().is_ok());
+
+        // A tip an earlier command of the push walked is known by the
+        // type it was read as: the branch after the tag is refused with
+        // no second read of the blob.
+        let mut walk = Walk::new("tip-check", pack::Objects::STORE);
+        assert!(check_command(&mut walk, &cmd, &mut |_| Ok(())).unwrap().is_ok());
+        let cmd = Command { refname: "refs/heads/other".to_string(), ..cmd };
+        let before = store::loaded_for_tests();
+        let err = check_command(&mut walk, &cmd, &mut |_| Ok(())).unwrap().unwrap_err();
+        assert!(err.contains("must be a commit, not a blob"), "{err}");
+        assert_eq!(store::loaded_for_tests(), before);
+    }
+
+    /// Bytes that do not deflate, as hex: text a commit's message may be.
+    fn noise_hex(n: usize) -> String {
+        use sha1::{Digest, Sha1};
+        let mut block: [u8; 20] = Sha1::digest(b"noise").into();
+        let mut out = String::with_capacity(n + 40);
+        while out.len() < n {
+            out.push_str(&hex::encode(block));
+            block = Sha1::digest(block).into();
+        }
+        out.truncate(n);
+        out
+    }
+
+    /// A push of `n` new branches at `tip`.
+    fn branches_at(tip: &Oid, n: usize) -> Vec<u8> {
+        let mut body = Vec::new();
+        for i in 0..n {
+            let caps = if i == 0 { "\0 report-status" } else { "" };
+            body.extend_from_slice(&pkt_line(format!("{ZERO_OID} {} refs/heads/b{i:05}{caps}\n", store::oid_hex(tip)).as_bytes()));
+        }
+        body.extend_from_slice(FLUSH_PKT);
+        body
+    }
+
+    /// Every command of a push reaches the meter, before anything is read
+    /// for it, and a tip is read once however many commands name it: many
+    /// new branches at one large commit the repo holds read its value
+    /// once, where each used to read it whole, unseen by the meter (an
+    /// audit high, 2026-12). A check that says no part way refuses the
+    /// push there.
+    #[test]
+    fn every_command_is_metered_and_a_tip_is_read_once() {
+        store::create_repo("many-refs").unwrap();
+        let tree = store::put_object(ObjectType::Tree, b"");
+        let big = store::put_object(ObjectType::Commit, format!("tree {}\n\n{}", store::oid_hex(&tree), noise_hex(1 << 20)).as_bytes());
+        let stored = store::get_object_stored(&big).unwrap().zlib().len() as u64;
+        assert!(stored > 400_000, "{stored}");
+        store::set_ref("many-refs", &store::head_target("many-refs").unwrap(), big).unwrap();
+
+        let run = |n: usize| {
+            let body = branches_at(&big, n);
+            let request = parse_request(&body).unwrap();
+            let mut calls = 0u64;
+            let before = store::loaded_for_tests();
+            let checked = prepare("many-refs", &request, &body, &mut |_| {
+                calls += 1;
+                Ok(())
+            })
+            .ok()
+            .unwrap();
+            assert!(checked.verdicts.iter().all(Result::is_ok));
+            (calls, store::loaded_for_tests() - before)
+        };
+        let (calls_1, loaded_1) = run(1);
+        let (calls_n, loaded_n) = run(400);
+        // The commit and its tree are read by the walks of the first
+        // command; the 399 after it read nothing, and each asks the meter.
+        assert!(loaded_1 >= stored && loaded_1 < 2 * stored, "{loaded_1} of {stored}");
+        assert_eq!(loaded_n, loaded_1, "a tip is read once a push");
+        assert!(calls_n >= calls_1 + 399, "{calls_n} calls for 400 commands, {calls_1} for one");
+
+        // Stopped at the hundredth command: a refusal, of the whole push.
+        let body = branches_at(&big, 400);
+        let request = parse_request(&body).unwrap();
+        let mut calls = 0u64;
+        let (report, _) = prepare("many-refs", &request, &body, &mut |_| {
+            calls += 1;
+            match calls > calls_1 + 99 {
+                true => Err("enough".into()),
+                false => Ok(()),
+            }
+        })
+        .err()
+        .unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(report.contains("unpack enough") && report.contains("ng refs/heads/b00399 unpacker error"), "{}", &report[..80]);
+    }
+
+    /// A push carries at most `MAX_COMMANDS` commands, said where the
+    /// request is read, before its pack is read or a ref looked at,
+    /// signed or not: it is refused as an unparseable request is, and
+    /// charged for its bytes as one is.
+    #[test]
+    fn a_push_of_too_many_refs_is_refused_where_it_is_read() {
+        let tip = Oid::try_from([0x5b; 20].as_slice()).unwrap();
+        assert_eq!(parse_request(&branches_at(&tip, MAX_COMMANDS)).unwrap().commands.len(), MAX_COMMANDS);
+        let request = parse_request(&branches_at(&tip, MAX_COMMANDS + 1));
+        let e = request.as_ref().err().expect("one too many").clone();
+        assert!(e.contains(&format!("the most one push sets or deletes is {MAX_COMMANDS}")), "{e}");
+        // With no command to name, the reason is the unpack line git shows.
+        let report = String::from_utf8(refuse(&request, &e)).unwrap();
+        assert!(report.contains("unpack a push of 501 refs"), "{report}");
+        // Deletes count as any command does.
+        let mut body = Vec::new();
+        for i in 0..=MAX_COMMANDS {
+            body.extend_from_slice(&pkt_line(format!("{} {ZERO_OID} refs/heads/d{i}\n", store::oid_hex(&tip)).as_bytes()));
+        }
+        body.extend_from_slice(FLUSH_PKT);
+        assert!(parse_request(&body).is_err());
+        // A certificate's commands are held to the same number.
+        let mut body = pkt_line(b"push-cert\0 report-status\n");
+        for l in ["certificate version 0.1\n", "pusher k 1 +0000\n", "pushee x\n", "nonce n\n", "\n"] {
+            body.extend_from_slice(&pkt_line(l.as_bytes()));
+        }
+        let signed = |n: usize| {
+            let mut body = body.clone();
+            for i in 0..n {
+                body.extend_from_slice(&pkt_line(format!("{ZERO_OID} {} refs/heads/s{i}\n", store::oid_hex(&tip)).as_bytes()));
+            }
+            for l in ["-----BEGIN SSH SIGNATURE-----\n", "-----END SSH SIGNATURE-----\n", "push-cert-end\n"] {
+                body.extend_from_slice(&pkt_line(l.as_bytes()));
+            }
+            body.extend_from_slice(FLUSH_PKT);
+            parse_request(&body)
+        };
+        assert_eq!(signed(MAX_COMMANDS).unwrap_or_else(|e| panic!("as many as a push may carry: {e}")).commands.len(), MAX_COMMANDS);
+        let e = signed(MAX_COMMANDS + 1).err().expect("one too many, signed");
+        assert!(e.contains("the most one push sets or deletes"), "{e}");
     }
 }

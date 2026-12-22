@@ -491,6 +491,14 @@ refuse "  ...and not rejected" "$OUT" 'rejected|missing'
 git clone -q "http://$HOST/e2e-super.git" "$WORK/super-clone" 2>/dev/null || true
 expect "  ...and cloned, the submodule's entry with it" "$(git -C "$WORK/super-clone" ls-tree HEAD vendor/lib 2>&1)" "^160000 commit $SUB"
 expect "  ...a clone git finds whole" "$(git -C "$WORK/super-clone" fsck 2>&1; echo "fsck $?")" '^fsck 0$'
+# A push names at most 500 refs (crates/git/src/receive.rs MAX_COMMANDS):
+# one more is refused where the request is read, before its pack is read
+# or anything walked, and charged as a refused request is.
+SHEAD=$(git -C "$SW" rev-parse HEAD)
+seq 501 | sed "s|.*|create refs/heads/many-& $SHEAD|" | git -C "$SW" update-ref --stdin
+OUT=$(GIT_TERMINAL_PROMPT=0 git -C "$SW" push "http://ic:$ST@$HOST/e2e-super.git" 'refs/heads/many-*:refs/heads/many-*' 2>&1 || true)
+expect "a push of 501 refs is refused whole" "$(flat "$OUT")" 'the most one push sets or deletes is 500'
+refuse "  ...and none of them is set" "$(curl -s "http://$HOST/e2e-super.git/info/refs?service=git-upload-pack" | tr -d '\0')" 'refs/heads/many-'
 
 section "pull requests"
 # A request to merge one branch into another (docs/TENANCY.md, "Pull
@@ -1113,6 +1121,7 @@ expect "  ...the index at the root" "$(fetched "$SHL/") $(same_as "$GW/index.htm
 expect "  ...a deep link is the 200.html" "$(fetched "$SHL/deep/link") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
 expect "  ...a file under [pool], asked for percent-encoded" "$(fetched "$SHL/%5Bpool%5D/layout.js") $(same_as "$GW/[pool]/layout.js")" '^200 [0-9]+ same$'
 expect "  ...with no sandbox: the page keeps its origin" "[$(hdr content-security-policy)]" '^\[\]$'
+expect "  ...and nosniff, which a site host sends unasked" "[$(hdr x-content-type-options)]" '^\[nosniff\]$'
 expect "  ...and says where it comes from" "$(curl -s "$SHL/.well-known/ic-git-site" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["repo"], d["commit"], d["git_canister"])')" "^e2e-large $LARGE_TIP $G\$"
 expect "  ...and so does the raw host" "$(fetched "http://$SH.raw.localhost:$PORT/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
 # Its domains are the host's: it lists them for the boundary nodes and
@@ -1130,12 +1139,15 @@ expect "  ...which serves the site there, certified" "$(sh_at_host large.example
 expect "  ...where the git canister serves nothing" "$(at_host large.example /)" 'status_code = 404'
 if command -v node >/dev/null; then
   # The verifier's core reads it as the extensions do (core/verifier.js,
-  # readSiteHost): its controllers from a certified read_state, and its
+  # readSiteHost): its controllers and its module from a certified
+  # read_state, the module held to the ic-git#site-host record, and its
   # repo from its own certified answer at /.well-known/ic-git-site, both
-  # checked against this replica's root key.
+  # certificates checked against this replica's root key. This network
+  # has no registry, so the record is stood in for: the module the git
+  # canister says it carries, as the authority would have recorded it.
   cat >"$WORK/site-host.mjs" <<'EOF'
 import { readFileSync } from 'node:fs';
-const [root, port, sh, git] = process.argv.slice(2);
+const [root, port, sh, git, module] = process.argv.slice(2);
 const V = new Function(readFileSync(root + '/core/bls12-381.js', 'utf8') + readFileSync(root + '/core/verifier.js', 'utf8') + '\nreturn Verifier;')();
 const api = 'http://127.0.0.1:' + port;
 // The replica's root key, from its status: a CBOR map whose root_key is
@@ -1144,14 +1156,21 @@ const st = Buffer.from(await (await fetch(api + '/api/v2/status')).arrayBuffer()
 const at = st.indexOf(Buffer.from('root_key')) + 8;
 if (st[at] !== 0x58 || st[at + 1] !== 133) throw new Error('no root key in the status');
 const rootKey = st.subarray(at + 2, at + 2 + 133).toString('hex');
-const r = await V.readSiteHost(sh, { icApi: api, rootKey, git });
-console.log(r.siteHost ? 'site host ' + r.repo + ' ' + r.commit : 'not: ' + r.checks.filter(c => !c.ok).map(c => c.detail).join('; '));
-const other = await V.readSiteHost(sh, { icApi: api, rootKey, git: 'aaaaa-aa' });
+// A registry that holds one record, whatever key is asked: (commit,
+// bundleHash, updatedAt), as the contract's get() answers.
+const registry = hash => ({ providerOnly: true, providerName: 'the stand-in registry', provider: { request: async ({ method }) =>
+  method === 'eth_chainId' ? '0x' + V.DEFAULTS.chainId.toString(16) : '0x' + 'c'.repeat(40).padEnd(64, '0') + hash + '1'.padStart(64, '0') } });
+const say = r => r.siteHost ? 'site host ' + r.repo + ' ' + r.commit : 'not: ' + r.checks.filter(c => !c.ok).map(c => c.id + ' ' + c.detail).join('; ');
+console.log(say(await V.readSiteHost(sh, { icApi: api, rootKey, git, ...registry(module) })));
+const other = await V.readSiteHost(sh, { icApi: api, rootKey, git: 'aaaaa-aa', ...registry(module) });
 console.log(other.siteHost ? 'another git canister: taken' : 'another git canister: refused');
+const foreign = await V.readSiteHost(sh, { icApi: api, rootKey, git, ...registry('ee'.repeat(32)) });
+console.log('another module recorded: ' + say(foreign));
 EOF
-  OUT=$(node "$WORK/site-host.mjs" "$ROOT" "$PORT" "$SH" "$G" 2>&1 || true)
+  OUT=$(node "$WORK/site-host.mjs" "$ROOT" "$PORT" "$SH" "$G" "$(ic "$TEN" site_host_module --query | sed -n 's/.*opt "\([0-9a-f]*\)".*/\1/p')" 2>&1 || true)
   expect "  ...which the verifier's core reads as a site host of this git canister, certified" "$(flat "$OUT")" "site host e2e-large $LARGE_TIP "
   expect "  ...and of no other" "$(flat "$OUT")" 'another git canister: refused'
+  expect "  ...and not while the record names another module" "$(flat "$OUT")" "another module recorded: not: H0 it runs module .* not ic-git's site host module"
 fi
 expect "its writes are the git canister's alone" "$(at_sh "$TEN" drain "(principal \"$T\")")" 'only a controller'
 expect "  ...the stage too" "$(at_sh "$TEN" stage '(record { reset = true; pages = vec {} })')" 'only a controller'
@@ -1159,7 +1178,7 @@ expect "  ...the stage too" "$(at_sh "$TEN" stage '(record { reset = true; pages
 # site's _headers, which the site host serves (and the git canister's
 # /site/ does not: it shares an origin).
 printf '<!doctype html><title>large, again</title><div id=root></div>\n' >"$GW/index.html"
-printf '/*\n  Content-Security-Policy: default-src '"'"'self'"'"'\n  X-Frame-Options: DENY\n' >"$GW/_headers"
+printf '/*\n  Content-Security-Policy: default-src '"'"'self'"'"'\n  X-Frame-Options: DENY\n  Strict-Transport-Security: max-age=600\n' >"$GW/_headers"
 git -C "$GW" add -A
 git -C "$GW" -c user.name=E2E -c user.email=e2e@local commit -qm again
 expect "a push to the site" "$(cd "$ROOT" && node tools/ic-upload.mjs "http://ic:$GT@$HOST/e2e-large.git" main --dir "$GW" 2>&1)" ' -> main'
@@ -1168,6 +1187,13 @@ host_serves "$LARGE_TIP2" || true
 expect "  ...is copied to the host, only what changed" "$(host_field commit) $(host_field error) $(host_field sent_blobs)" "^$LARGE_TIP2 null 2\$"
 expect "  ...which serves it" "$(fetched "$SHL/") $(same_as "$GW/index.html")" '^200 [0-9]+ same$'
 expect "  ...with the site's own headers, certified" "$(hdr content-security-policy) | $(hdr x-frame-options)" "^default-src 'self' \\| DENY\$"
+# Strict-Transport-Security is asked of the canister itself: the local
+# gateway sends one of its own in place of the site's at both of the
+# host's addresses (dfx 0.31: max-age=31536000; includeSubDomains).
+OWN=$(flat "$(at_sh "$TEN" http_request '(record { method = "GET"; url = "/"; headers = vec {}; body = blob "" })' --query)")
+expect "  ...Strict-Transport-Security among them" "$OWN" '[Ss]trict-[Tt]ransport-[Ss]ecurity"; "max-age=600"'
+expect "  ...and nosniff still" "$OWN" '[Xx]-[Cc]ontent-[Tt]ype-[Oo]ptions"; "nosniff"'
+expect "  ...where the gateway sends its own in its place" "$(hdr strict-transport-security)" '^max-age=[0-9]+'
 expect "  ...and not the _headers file itself" "$(fetched "$SHL/_headers") $(hdr x-ic-git-path)" '^200 [0-9]+ 200.html$'
 expect "  ...the script it already held, whole" "$(fetched "$SHL/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
 HCYC=$(at_sh "$TEN" status --query | tr -d '_' | sed -n 's/.*cycles = \([0-9]*\).*/\1/p')
@@ -2012,6 +2038,7 @@ if command -v node >/dev/null; then
   expect "console routes (tools/console-routes-test.mjs)" "$(node "$ROOT/tools/console-routes-test.mjs" 2>&1)" 'all passed'
   expect "the browser's line diff (tools/browser-diff-test.mjs)" "$(node "$ROOT/tools/browser-diff-test.mjs" 2>&1)" 'checks passed'
   expect "the console against hostile answers (tools/console-escape-test.mjs)" "$(node "$ROOT/tools/console-escape-test.mjs" 2>&1)" 'checks passed'
+  expect "what a voter is shown, checked against the commit's id (tools/console-objects-test.mjs)" "$(node "$ROOT/tools/console-objects-test.mjs" 2>&1)" '[0-9]+ checks passed'
 fi
 if command -v node >/dev/null; then
   cat >"$WORK/reads.mjs" <<'EOF'
