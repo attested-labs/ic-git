@@ -631,11 +631,13 @@ async fn install(
 /// Whether `commit_hex` may still be installed for `repo`, asked again just
 /// before `install_code`: approved when the job started is not approved
 /// now if a voter withdrew an approval, or the policy rose, meanwhile.
-fn still_approved(repo: &str, commit_hex: &str) -> Result<(), String> {
+/// The EVM leg asks the same before it deploys and before it publishes
+/// (`run_evm`); `done` is what then did not happen.
+fn still_approved(repo: &str, commit_hex: &str, done: &str) -> Result<(), String> {
     if crate::tenancy::approved(repo, commit_hex) {
         Ok(())
     } else {
-        Err(format!("{commit_hex} is no longer approved (an approval was withdrawn while it was built), so it was not installed"))
+        Err(format!("{commit_hex} is no longer approved (an approval was withdrawn while it was built), so it was not {done}"))
     }
 }
 
@@ -673,7 +675,7 @@ async fn attempt(
     let commit_hex = st.commit.clone();
     let label = install(target, wasm, cfg.mode, |controllers| {
         kind_now()?;
-        still_approved(repo, &commit_hex)?;
+        still_approved(repo, &commit_hex, "installed")?;
         crate::tenancy::may_install(repo, &target, controllers)
     })
     .await?;
@@ -795,6 +797,17 @@ async fn run_evm(
             return (st, prices.total());
         }
     }
+    // Approved still, as the wasm leg asks before install_code: this leg
+    // runs after it, and a voter may have withdrawn an approval (or the
+    // policy risen) while that one was built and installed. Until
+    // 2026-12-22 only the install asked again, and the contract of a
+    // commit no longer approved was deployed and recorded all the same.
+    if let Err(e) = still_approved(repo, &commit, "deployed") {
+        st.message = e;
+        crate::kv::set_json(&evm_status_key(repo), &st);
+        crate::feed::evm_deployed(repo, &commit, st.ok, &st.message);
+        return (st, prices.total());
+    }
     let mut unused = 0;
     crate::kv::set_json(&evm_status_key(repo), &st);
     match attempt_evm(repo, cfg, commit_oid, artifact, payer).await {
@@ -806,7 +819,11 @@ async fn run_evm(
             // The record is published when it was charged: a registry set
             // while the deploy ran waits for the next one. One unset since
             // is the publish's own refusal, before any outcall.
-            if let Some(record_price) = record_price {
+            if let Some(Err(e)) = record_price.map(|_| still_approved(repo, &commit, "recorded")) {
+                // Withdrawn while the deploy's transaction was sent.
+                unused = record_price.unwrap_or(0);
+                st.message = format!("{}; registry publish skipped: {e}", st.message);
+            } else if let Some(record_price) = record_price {
                 // Publish the hash of the bytes this deploy actually sent, not
                 // a fresh resolve: re-reading the repo would both redo the tree
                 // walk and read the object store this leg never touches.
@@ -1290,11 +1307,30 @@ mod tests {
         use futures::executor::block_on;
         let (owner, _, new) = gated_with_two_approvals("withdrawn", 101);
         let hex = oid_hex(&new);
-        assert!(still_approved("withdrawn", &hex).is_ok());
+        assert!(still_approved("withdrawn", &hex, "installed").is_ok());
         crate::clock::set_test_now(1_800_000_000_000_000_000 + 3);
         block_on(crate::tenancy::vote("withdrawn", &owner, &hex, false)).unwrap();
-        let e = still_approved("withdrawn", &hex).unwrap_err();
+        let e = still_approved("withdrawn", &hex, "installed").unwrap_err();
         assert!(e.contains("no longer approved"), "{e}");
+        ic_git_git::to_authority::set_test_side(None);
+    }
+
+    /// The EVM leg asks again too, before it deploys: a commit whose
+    /// approval was withdrawn while the wasm leg ran is not deployed, the
+    /// status says why, and the whole of the leg's charge is to give back.
+    #[test]
+    fn a_withdrawn_approval_stops_the_evm_leg() {
+        use futures::executor::block_on;
+        let (owner, _, new) = gated_with_two_approvals("withdrawn-evm", 102);
+        let hex = oid_hex(&new);
+        crate::clock::set_test_now(1_800_000_000_000_000_000 + 3);
+        block_on(crate::tenancy::vote("withdrawn-evm", &owner, &hex, false)).unwrap();
+        let cfg = EvmDeployConfig { source_path: "app.hex".into(), gas_limit: 1_000_000 };
+        let prices = EvmPrices { deploy: 7, record: Some(5) };
+        let (st, unused) = block_on(run_evm("withdrawn-evm", &cfg, &new, Err("the artifact is not read".into()), true, prices, Some(owner)));
+        assert!(!st.ok);
+        assert!(st.message.contains("no longer approved") && st.message.contains("not deployed"), "{}", st.message);
+        assert_eq!(unused, 12, "nothing was sent: the deploy's charge and the record's");
         ic_git_git::to_authority::set_test_side(None);
     }
 
