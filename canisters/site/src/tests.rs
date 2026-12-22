@@ -300,3 +300,63 @@ fn the_old_domains_file_is_not_certified() {
     assert!(serve::certified_answer("/.well-known/ic-domains", &get("/.well-known/ic-domains")));
     assert!(!serve::certified_answer("/.well-known/ic-domains", &old));
 }
+
+/// A commit's file at a URL the host answers itself is no page of the
+/// site: it is not served, and the tree holds no entry for it. Until
+/// 2026-12 it had a leaf of its own at `/.well-known/ic-git-site` (and at
+/// `/.well-known/ic-domains`), under the expression of the host's own
+/// answer: the host never served it, but a replica that lies could, with
+/// a witness of the certified root, and a verifier would read there that
+/// the host serves another repo (an audit medium).
+#[test]
+fn a_commits_file_is_not_certified_at_the_hosts_own_urls() {
+    fresh();
+    let claim = br#"{"repo":"other","commit":"1111111111111111111111111111111111111111","git_canister":"rrkah-fqaaa-aaaaa-aaaaq-cai"}"#;
+    let listed = b"app.victim.example\n";
+    let files: Vec<(&str, &str, &[u8])> = vec![
+        (".well-known/ic-git-site", ".well-known/ic-git-site", claim),
+        (".well-known/ic-domains", ".well-known/ic-domains", listed),
+        // A directory of the name, as the walk names its index.html, and
+        // a file below one.
+        (".well-known/ic-git-site/", ".well-known/ic-git-site/index.html", claim),
+        (".well-known/ic-git-site/index.html", ".well-known/ic-git-site/index.html", claim),
+        (".well-known/ic-domains/more", ".well-known/ic-domains/more", listed),
+        // Names that only decode to one.
+        (".well-known/ic-git%2Dsite", ".well-known/ic-git%2Dsite", claim),
+    ];
+    let mut pages = vec![page("", "index.html", b"<h1>site</h1>"), page(".well-known/other.txt", ".well-known/other.txt", b"the site's own")];
+    pages.extend(files.iter().map(|(url, path, body)| page(url, path, body)));
+    // The commit is taken: a repo that carries such a file still deploys.
+    assert_eq!(release("a", pages.clone()), Ok(true));
+    assert_eq!(status_now().pages, pages.len() as u32);
+
+    // The host's own answers, and no other, at its two URLs.
+    let own = get("/.well-known/ic-git-site");
+    assert!(String::from_utf8_lossy(&own.body).contains("\"repo\":\"web\""));
+    assert!(serve::certified("/.well-known/ic-git-site", "GET", None) && serve::certified_answer("/.well-known/ic-git-site", &own));
+    assert_eq!(get("/.well-known/ic-domains").body, b"");
+    for (url, _, body) in &files {
+        // Asked for, each is the site's miss (or the host's own answer).
+        let got = get(&format!("/{url}"));
+        assert_ne!(got.body, body.to_vec(), "/{url}");
+        assert!(header(&got, "X-Ic-Git-Path").is_none(), "/{url}");
+    }
+    assert_eq!(get("/.well-known/ic-git-site/").status_code, 404);
+    assert_eq!(get("/.well-known/ic-git-site/index.html").status_code, 404);
+    // A file beside them is a page as any other, and the check above
+    // would have found an entry: this one's is there.
+    let beside = get("/.well-known/other.txt");
+    assert_eq!((beside.status_code, beside.body.as_slice()), (200, &b"the site's own"[..]));
+    assert!(serve::certified("/.well-known/other.txt", "GET", None) && serve::certified_answer("/.well-known/other.txt", &beside));
+
+    // The tree holds nothing for the files: it is the tree of the same
+    // commit without them, to the root. (With one page more it is
+    // another.)
+    let with = serve::root_for_tests();
+    assert_eq!(release("a", pages[..2].to_vec()), Ok(true));
+    assert_eq!(serve::root_for_tests(), with, "the commit's files at the host's own URLs have entries");
+    let mut more = pages[..2].to_vec();
+    more.push(page("more.txt", "more.txt", b"more"));
+    assert_eq!(release("a", more), Ok(true));
+    assert_ne!(serve::root_for_tests(), with);
+}

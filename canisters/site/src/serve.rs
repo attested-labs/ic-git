@@ -22,7 +22,7 @@ use crate::store::{self, Release};
 use candid::Principal;
 use ic_dev_kit_rs::http::HttpResponse;
 use ic_git_serve::headers::{self, SITE_HOST_HEADERS};
-use ic_git_serve::host::{Page, DOMAINS, WELL_KNOWN};
+use ic_git_serve::host::{reserved, Page, DOMAINS, WELL_KNOWN};
 use ic_git_serve::{cert, chunk_asked, chunk_count, CHUNK, FALLBACK_PAGE, HEADERS_FILE, MAX_BODY};
 use ic_http_certification::{
     DefaultFullCelExpression, DefaultResponseOnlyCelExpression, HttpCertification, HttpCertificationPath,
@@ -71,11 +71,18 @@ pub struct Served {
 
 impl Served {
     /// The commit, served, or why it cannot be: two pages at one URL, a
-    /// blob not here, a `_headers` out of form.
+    /// blob not here, a `_headers` out of form. A page at a URL the host
+    /// answers itself (`host::reserved`) is no page here: it is left out
+    /// of what is served and of what is certified (`insert_page`), and
+    /// the commit is taken without it, so a repo that carries such a file
+    /// (an `ic-domains` from another host, say) still deploys.
     pub fn new(rel: Release, git_canister: Option<Principal>) -> Result<Served, String> {
         let mut by_url = BTreeMap::new();
         let mut rules = Vec::new();
         for (i, p) in rel.pages.iter().enumerate() {
+            if reserved(&p.url) {
+                continue;
+            }
             if !store::has(&p.oid, p.size) {
                 return Err(format!("blob {} of /{} is not here", hex::encode(&p.oid), p.url));
             }
@@ -173,8 +180,13 @@ fn entry<'a>(path: &'a HttpCertificationPath<'a>, c: &'a HttpCertification) -> H
 }
 
 /// Every entry of a page: the URL's own, and one for each next chunk and
-/// method.
+/// method. None for the headers file, which is not served, and none at a
+/// URL the host answers itself (`host::reserved`): the only entries at
+/// those are the host's own (`insert_fixed`).
 fn insert_page(tree: &mut HttpCertificationTree, served: &Served, page: &Page) {
+    if page.url == HEADERS_FILE || reserved(&page.url) {
+        return;
+    }
     let url = format!("/{}", page.url);
     let path = HttpCertificationPath::exact(url.clone());
     for i in 0..chunk_count(page.size as usize) {
@@ -396,10 +408,7 @@ fn step(limit: u64) -> Option<bool> {
             if spent(limit) {
                 return Some(false);
             }
-            let page = &build.served.rel.pages[build.at];
-            if page.url != HEADERS_FILE {
-                insert_page(&mut build.tree, &build.served, page);
-            }
+            insert_page(&mut build.tree, &build.served, &build.served.rel.pages[build.at]);
             build.at += 1;
             #[cfg(not(target_arch = "wasm32"))]
             TAKEN.with(|t| t.set(t.get() + 1));
@@ -540,6 +549,12 @@ pub fn certified(path: &str, method: &str, range: Option<&str>) -> bool {
         t.insert(&e);
         shown && held
     })
+}
+
+/// The root of the tree served: what the certified data is (tests).
+#[cfg(test)]
+pub fn root_for_tests() -> [u8; 32] {
+    TREE.with(|t| t.borrow().root_hash())
 }
 
 /// Whether the tree holds an entry for `res` as the answer at `path`
