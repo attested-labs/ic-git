@@ -405,8 +405,9 @@ fn room(parts: &BTreeMap<(String, Oid), Held>, repo: &str, oid: &Oid, end: u64, 
 /// walks or `WALK_OBJECTS_PER_REPO` objects, the repo's own walks that
 /// have gone longest without walking an object go. Across repos a walk
 /// gives way only once it has walked nothing for `YIELD_NS`, the longest
-/// idle first; when every slot is held by a walk that is moving, the
-/// newcomer waits.
+/// idle first; when what the moving walks of other repos hold still
+/// leaves no place, the repo's own other walks go too, and only then
+/// does the newcomer wait.
 fn place(walks: &BTreeMap<(String, Oid), Walk>, key: &(String, Oid), mine: usize, now: u64) -> Result<Vec<(String, Oid)>, String> {
     if mine > WALK_OBJECTS_PER_REPO {
         return Err(format!("ic-stage: the tip reaches more than {WALK_OBJECTS_PER_REPO} objects beyond what the repo's refs reach, the most a repo's walks hold; stage and push an earlier commit first"));
@@ -443,6 +444,19 @@ fn place(walks: &BTreeMap<(String, Oid), Walk>, key: &(String, Oid), mine: usize
             gone.push((*k).clone());
         }
     }
+    // Still past the canister's bounds, with every other repo's walk
+    // moving: the repo's own other walks go before the one asked for now
+    // is turned away.
+    for (k, w) in own() {
+        if count <= WALKS && objects <= WALK_OBJECTS {
+            break;
+        }
+        if kept(k, &gone) {
+            count -= 1;
+            objects -= w.seen.len();
+            gone.push((*k).clone());
+        }
+    }
     let minutes = YIELD_NS / 60_000_000_000;
     if count > WALKS {
         return Err(format!("ic-stage: {WALKS} walks are in progress, each of which walked within the last {minutes} minutes; try again in a few minutes"));
@@ -471,8 +485,10 @@ fn stage(repo: &str, tip: Oid, meter: &mut pack::Meter) -> Result<Done, String> 
         // Whether the walk has a place, before anything is read for it.
         place(&s.walks, &key, existing.as_ref().map_or(0, |w| w.seen.len()), now)?;
         // The most objects it may come to hold: the repo's share, and what
-        // the walks that are moving leave of the canister's.
-        let moving: usize = s.walks.iter().filter(|(k, w)| **k != key && now.saturating_sub(w.at_ns) < YIELD_NS).map(|(_, w)| w.seen.len()).sum();
+        // the other repos' walks that are moving leave of the canister's.
+        // The repo's own other walks are not counted: they give way to
+        // this one (`place`).
+        let moving: usize = s.walks.iter().filter(|(k, w)| k.0 != key.0 && now.saturating_sub(w.at_ns) < YIELD_NS).map(|(_, w)| w.seen.len()).sum();
         Ok((existing, WALK_OBJECTS_PER_REPO.min(WALK_OBJECTS.saturating_sub(moving))))
     })?;
     let from = existing.as_ref().map(|w| w.generation);
@@ -1204,6 +1220,14 @@ mod tests {
         assert_eq!(place(&walks, &key("a", 2), WALK_OBJECTS_PER_REPO - 1_000, now).unwrap(), vec![]);
         // Another repo's is not put out for it.
         assert_eq!(place(&walks, &key("b", 1), WALK_OBJECTS_PER_REPO, now).unwrap(), vec![]);
+        // Other repos' walks, moving, hold most of the canister's room: the
+        // repo's own other walk goes where that makes the place, though
+        // the two are within the repo's share.
+        walks.insert(key("b", 1), walk(WALK_OBJECTS_PER_REPO, now));
+        walks.insert(key("c", 1), walk(WALK_OBJECTS_PER_REPO - 1_000, now));
+        assert_eq!(place(&walks, &key("a", 2), 1_000, now).unwrap(), vec![key("a", 1)]);
+        // Where it does not, the newcomer waits and nothing is put out.
+        assert!(place(&walks, &key("a", 2), 1_001, now).unwrap_err().contains("try again in a few minutes"));
     }
 
     /// The canister's room for parts is not kept by holding it: parts of

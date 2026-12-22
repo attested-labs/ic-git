@@ -207,6 +207,7 @@ class Remote {
     const body = Buffer.concat([line ? pkt(`${line}\n`) : Buffer.alloc(0), FLUSH, payload]);
     let faults = 0;
     let waited = 0;
+    let busy = 0;
     for (;;) {
       let why;
       let answer;
@@ -239,6 +240,16 @@ class Remote {
         await sleep(60_000);
         continue;
       }
+      // Every place for a walk or for parts is held by an upload that is
+      // moving: one that stops gives its place up after five minutes, so
+      // this is waited on for longer than a fault is.
+      if (answer && /try again in a few minutes/.test(why)) {
+        busy += 1;
+        if (busy > BUSY_TRIES) throw new Error(why);
+        console.log(`ic-upload: ${why}; again in ${BUSY_WAIT_MS / 1000} s (${busy} of ${BUSY_TRIES})`);
+        await sleep(BUSY_WAIT_MS);
+        continue;
+      }
       if (answer && !/could not be charged|push again|try again/.test(why)) throw new Error(why);
       faults += 1;
       if (faults >= 8) throw new Error(`gave up after ${faults} tries: ${why}`);
@@ -249,6 +260,10 @@ class Remote {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// How long a place held by other uploads is waited for: past the five
+// minutes after which one that has stopped gives its place up.
+const BUSY_WAIT_MS = 30_000;
+const BUSY_TRIES = 12;
 
 // --- the upload ---------------------------------------------------------------
 
@@ -268,6 +283,7 @@ async function lacking(remote, oids) {
 async function sendParts(remote, obj, batch) {
   const size = obj.content.length;
   let offset = 0;
+  let refusals = 0;
   for (;;) {
     const part = obj.content.subarray(offset, Math.min(size, offset + batch));
     let line;
@@ -282,8 +298,16 @@ async function sendParts(remote, obj, batch) {
       line = `held ${at[1]}`;
     }
     if (line.endsWith(" stored")) return;
+    // Room that was there when the part was read and gone when it was
+    // applied: asked again, as a walk's place is.
     const refused = /^ic-part \S+ refused: (.*)$/.exec(line);
-    if (refused) throw new Error(refused[1]);
+    if (refused) {
+      refusals += 1;
+      if (refusals > BUSY_TRIES || !/try again in a few minutes/.test(refused[1])) throw new Error(refused[1]);
+      console.log(`ic-upload: ${refused[1]}; again in ${BUSY_WAIT_MS / 1000} s (${refusals} of ${BUSY_TRIES})`);
+      await sleep(BUSY_WAIT_MS);
+      continue;
+    }
     const held = /held (\d+)/.exec(line);
     if (!held) throw new Error(`ic-part: an answer not understood: ${line}`);
     offset = parseInt(held[1], 10);
@@ -367,9 +391,9 @@ async function stage(remote, dir, tip, opts) {
     const refused = /^ic-stage \S+ refused: (.*)$/.exec(line);
     if (refused) {
       refusals += 1;
-      if (refusals > 10) throw new Error(refused[1]);
-      console.log(`ic-upload: ${refused[1]}; again in 30 s (${refusals} of 10)`);
-      await sleep(30_000);
+      if (refusals > BUSY_TRIES) throw new Error(refused[1]);
+      console.log(`ic-upload: ${refused[1]}; again in ${BUSY_WAIT_MS / 1000} s (${refusals} of ${BUSY_TRIES})`);
+      await sleep(BUSY_WAIT_MS);
       continue;
     }
     const walking = /walking (\d+) (\d+)/.exec(line);
