@@ -350,6 +350,7 @@ async function upload(remote, dir, oids, opts) {
 }
 
 async function stage(remote, dir, tip, opts) {
+  let refusals = 0;
   for (let step = 1; ; step++) {
     const line = await remote.send(`ic-stage ${tip}`, Buffer.alloc(0));
     if (line.endsWith(" staged")) return step;
@@ -358,6 +359,17 @@ async function stage(remote, dir, tip, opts) {
       const oids = missing[1].split(" ");
       console.log(`ic-upload: the canister lacks ${oids.length} objects the tip reaches; sending them`);
       await upload(remote, dir, oids, opts);
+      continue;
+    }
+    // The canister's walks are shared out (eight in all, two a repo): a
+    // step that found no place when it was applied, another walk having
+    // taken it meanwhile, says why, and is asked again in a while.
+    const refused = /^ic-stage \S+ refused: (.*)$/.exec(line);
+    if (refused) {
+      refusals += 1;
+      if (refusals > 10) throw new Error(refused[1]);
+      console.log(`ic-upload: ${refused[1]}; again in 30 s (${refusals} of 10)`);
+      await sleep(30_000);
       continue;
     }
     const walking = /walking (\d+) (\d+)/.exec(line);
