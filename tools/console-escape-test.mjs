@@ -22,6 +22,12 @@ const block = (a, b) => {
   return html.slice(i, j);
 };
 const BROWSER = block('// === browser ===', '// === end browser ===');
+// The browser reads git objects and checks them (the "objects" block;
+// tools/console-objects-test.mjs holds that). Here the canister has none
+// to give: what changed is said to be unverified, and nothing else of the
+// page depends on it.
+const Objects = new Function(block('// === objects ===', '// === end objects ===') + '\nreturn Objects;')();
+const NO_OBJECTS = { query: async () => [null] };
 const CONSOLE = block('// === console ===', '// === end console ===');
 
 let passed = 0, failed = 0;
@@ -87,8 +93,8 @@ async function compare(d) {
     [/\/api\/r\/diff\//, { error: 'not found' }, 404],
   ]);
   const Diff = { hunks: () => [], header: () => '' };
-  new Function('document', 'window', 'location', 'fetch', 'Routes', 'Console', 'Diff', 'console', BROWSER)(
-    page.document, win, location, fetch, Routes, { mount() {} }, Diff, quiet);
+  new Function('document', 'window', 'location', 'fetch', 'Routes', 'Console', 'Diff', 'Objects', 'IC', 'console', BROWSER)(
+    page.document, win, location, fetch, Routes, { mount() {} }, Diff, Objects, NO_OBJECTS, quiet);
   await settle();
   return page;
 }
@@ -111,8 +117,10 @@ async function browse(hash, answers) {
   const mounted = [];
   const location = { hash, pathname: '/', origin: 'https://ic-git.com' };
   const Diff = { hunks: () => [], header: () => '' };
-  new Function('document', 'window', 'location', 'fetch', 'Routes', 'Console', 'Diff', 'console', BROWSER)(
-    page.document, win, location, fetcher(answers), Routes, { mount: async (...a) => { mounted.push(a); } }, Diff, quiet);
+  // A commit is mounted with the browser's check of it, a function: the
+  // first three arguments are what is compared here.
+  new Function('document', 'window', 'location', 'fetch', 'Routes', 'Console', 'Diff', 'Objects', 'IC', 'console', BROWSER)(
+    page.document, win, location, fetcher(answers), Routes, { mount: async (...a) => { mounted.push(a.slice(0, 3)); } }, Diff, Objects, NO_OBJECTS, quiet);
   await settle();
   return { page, mounted };
 }

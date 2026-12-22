@@ -654,7 +654,10 @@ exempt with its writers still pushing.
 
 `set_required_votes(repo, k)` makes the deploy queue hold a commit until `k`
 voters (the owner counts as one) have approved it with
-`cast_ballot(repo, commit, Approve, null)`. Ballots can be changed; a
+`cast_ballot(repo, commit, Approve, null)`. The id is what is approved:
+a voter reads the commit in a clone of their own (`git fetch`, `git show
+<id>`), or in the console, which checks what it shows against the id
+before it offers the approval ("Console", below). Ballots can be changed; a
 removed voter's ballot stops counting. A `k` above the owner plus voters is
 refused, and so is removing a voter, making one a writer, or
 transferring the repo when that would leave `k` out of reach: lower `k`
@@ -1661,7 +1664,8 @@ repo's `info`, `votes`, `proposals` and `deploys`) go to the authority's
 host, which the gateway serves with `access-control-allow-origin: *`
 (the IC's and the local replica's both; the e2e checks the header). Push
 tokens and the site config are the git canister's, by query and by
-signed call; every other call, and the spender a deposit approves on a
+signed call, and so are the git objects the commit view checks
+(`get_object`, below); every other call, and the spender a deposit approves on a
 ledger, is the authority's. On mainnet the console pins both ids, as the
 verifier core does: the canister a page approves as a spender is not
 learned from the canister that served the page. On a replica or another
@@ -1783,6 +1787,59 @@ what it reads there as escaped text, and a field it shows as a count (a
 balance in cycles, a price per byte, storage, required votes, ballots, how
 far two branches part) only if it is a number, `?` otherwise: a lying answer
 cannot put markup into the page that signs (`tools/console-escape-test.mjs`).
+
+A ballot is the one signature whose meaning is what the page showed: the
+wallet signs `cast_ballot(repo, <commit id>, Approve)`, and the voter
+knows what that id holds only from the changes listed above the form.
+Until 2026-12 those came from `/api/<repo>/diff` and `/blob`: a writer of
+a governed repo, with a lying boundary node or replica on a voter's
+path, could show a harmless change under the id of another commit, and
+the approval deployed the other. So the page now reads what it shows
+there from git objects and checks each against its id (the "objects"
+block of `browser/index.html`; `tools/console-objects-test.mjs`):
+
+- The commit is read with the git canister's `get_object` query and
+  taken only if its bytes hash (SHA-1, as git does) to the id the ballot
+  names; then its tree, the base commit and its tree, and every
+  directory along a changed path, each by the id the one above it names.
+  The list of changed files is the comparison of the two trees, as
+  `/diff` makes it and within its bounds (1000 changes, 4000 directories
+  read), and the lines under a file are from its two blobs, hashed to the
+  ids the trees name as they are read. Nothing of `/diff` or `/blob` is
+  shown there.
+- The approvals panel has a line, in the page's own words: `verified in
+  your browser against <id>`, with the base in full and how it was
+  chosen, or `too large to verify in the browser`, or `NOT verified
+  against <id>` and why (an object refused, a read that did not arrive).
+  The approve button is live only on the first. On the others it takes a
+  tick on "I have read `git show <id>` in a clone of my own, after `git
+  fetch`, and approve from that, not from this page": past the bounds,
+  or with a canister that will not give the objects, a local clone is
+  the way to read the commit, and git checks the same ids there. Reject
+  and object are not held back; they deploy nothing.
+- An approval is of the whole commit. In the commit view the changes are
+  from its first parent, which the commit itself names. In a pull
+  request they are from the merge base, which is the canister's
+  unchecked reading of where the branches part: it is named in full on
+  the line, and a voter who does not know that commit as one already
+  approved has not seen what the head adds to what is served. Which
+  commit is served now is not something the page can check (SECURITY.md,
+  the residuals).
+- The check is as strong as the ids: git's SHA-1.
+
+A ballot on a policy change is a call that carries the change itself
+(`propose_policy_change`, above), not the number of a row, so what is
+signed is what is voted whatever the list of pending changes said. That
+list is `/api/<repo>/proposals`, unchecked, and it used to print a
+principal as its first five characters and last three, which a co-voter
+can grind a second principal to match. The rows now print every
+principal and canister id whole. And before the wallet is asked, a box
+shows the call as it will be sent: the canister, the repository, the
+change with each field the call encodes, the ballot and the reason,
+written from the arguments themselves, each principal as its bytes read.
+The button in the box sends those arguments. A change the page cannot
+show in full (a kind or a field the call has none for) gets no signature
+request. What stays the list's word is the count and who has voted.
 
 ## Operator notes
 
