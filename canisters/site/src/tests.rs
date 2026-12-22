@@ -360,3 +360,76 @@ fn a_commits_file_is_not_certified_at_the_hosts_own_urls() {
     assert_eq!(release("a", more), Ok(true));
     assert_ne!(serve::root_for_tests(), with);
 }
+
+/// Every answer of a site host says `X-Content-Type-Options: nosniff`,
+/// certified, with no `_headers` at all: its pages, its miss, its own
+/// answers, and the 404 of no commit. Until 2026-12 a site that named no
+/// headers was sent none (an audit medium).
+#[test]
+fn every_answer_says_nosniff_unless_the_site_says_otherwise() {
+    fresh();
+    let nosniff = |url: &str| {
+        let res = get(url);
+        assert_eq!(header(&res, "X-Content-Type-Options"), Some("nosniff"), "{url}");
+        assert_eq!(res.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("X-Content-Type-Options")).count(), 1, "{url}");
+        assert!(serve::certified(url, "GET", None), "{url}");
+    };
+    // No commit: the 404 everywhere, and the domains file.
+    nosniff("/");
+    nosniff("/.well-known/ic-domains");
+    let big = vec![b'j'; CHUNK + 5];
+    assert_eq!(release("a", vec![page("", "index.html", b"<h1>home</h1>"), page("app.js", "app.js", &big)]), Ok(true));
+    for url in ["/", "/app.js", "/nope", "/.well-known/ic-git-site", "/.well-known/ic-domains"] {
+        nosniff(url);
+    }
+    // A chunk past the first carries it too, certified for its Range.
+    let range = format!("bytes={CHUNK}-");
+    assert_eq!(header(&serve::http_request("/app.js", "GET", Some(&range)), "X-Content-Type-Options"), Some("nosniff"));
+    assert!(serve::certified("/app.js", "GET", Some(&range)));
+    // The header is in what the certificates cover: an answer without it
+    // is not the one certified.
+    let mut stripped = get("/.well-known/ic-git-site");
+    assert!(serve::certified_answer("/.well-known/ic-git-site", &stripped));
+    stripped.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("X-Content-Type-Options"));
+    assert!(!serve::certified_answer("/.well-known/ic-git-site", &stripped));
+}
+
+/// A site's `_headers` sets its security headers, `Strict-Transport-
+/// Security` among them, and replaces the default where it names it. The
+/// fallback is one answer at every miss, so it carries the rules of
+/// `/200.html` (`/*` among them) and not those of the path asked.
+#[test]
+fn a_sites_own_headers_replace_the_default_and_the_fallback_takes_its_own() {
+    fresh();
+    let rules = b"/*\n  Strict-Transport-Security: max-age=31536000\n  Content-Security-Policy: frame-ancestors 'self'\n/app/*\n  Referrer-Policy: no-referrer\n/legacy/*\n  X-Content-Type-Options: off\n";
+    let pages = vec![
+        page("", "index.html", b"<h1>home</h1>"),
+        page("app/main.js", "app/main.js", b"1"),
+        page("legacy/old.js", "legacy/old.js", b"2"),
+        page("200.html", "200.html", b"<div id=app></div>"),
+        page("_headers", "_headers", rules),
+    ];
+    assert_eq!(release("b", pages), Ok(true));
+    let home = get("/");
+    assert_eq!(header(&home, "Strict-Transport-Security"), Some("max-age=31536000"));
+    assert_eq!(header(&home, "Content-Security-Policy"), Some("frame-ancestors 'self'"));
+    assert_eq!(header(&home, "X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(header(&get("/app/main.js"), "Referrer-Policy"), Some("no-referrer"));
+    let old = get("/legacy/old.js");
+    assert_eq!(old.headers.iter().filter(|(k, _)| k == "X-Content-Type-Options").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["off"]);
+    // A deep link under /app/ and one under /legacy/: the fallback, with
+    // the rules of /200.html, which /* names and the two prefixes do not.
+    for miss in ["/app/deep/link", "/legacy/gone"] {
+        let res = get(miss);
+        assert_eq!((res.status_code, header(&res, "X-Ic-Git-Path")), (200, Some("200.html")), "{miss}");
+        assert_eq!(header(&res, "Strict-Transport-Security"), Some("max-age=31536000"), "{miss}");
+        assert_eq!(header(&res, "Referrer-Policy"), None, "{miss}");
+        assert_eq!(header(&res, "X-Content-Type-Options"), Some("nosniff"), "{miss}");
+        assert!(serve::certified(miss, "GET", None), "{miss}");
+    }
+    // HSTS is in what the certificates cover.
+    let mut stripped = get("/");
+    assert!(serve::certified_answer("/", &stripped));
+    stripped.headers.retain(|(k, _)| k != "Strict-Transport-Security");
+    assert!(!serve::certified_answer("/", &stripped));
+}
