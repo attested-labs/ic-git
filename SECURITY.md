@@ -65,6 +65,8 @@ anything else not listed was fixed before.
 | The hourly refill tick scans every gas account | crates/authority/src/gas.rs | accept until accounts number in the thousands |
 | After an upgrade in the middle of a send, the next send can sign over a pending transaction until an operator resets the nonce | crates/evm-signer/src/signer.rs | accept: stated in the code; the operator path exists |
 | A git canister that never imported may still freeze and import | crates/git/src/transfer.rs | accept: controller-only, and a successor needs it |
+| The eight upload walks and the 256 MiB of parts are the canister's: writers of four repos who pay for a request every five minutes for each (a new object and a step, or a byte of a part) hold them, and no other repo stages a tip or sends a large object meanwhile | crates/git/src/upload.rs | accept: two walks and 64 MiB a repo, every request charged, and what stops moving gives way within five minutes (docs/TENANCY.md, "Large histories"); until 2026-12 eight requests an hour from one repo did it |
+| A site host sends `X-Content-Type-Options: nosniff` and no other security header unasked; framing, HSTS and the content policy are the site's `_headers` to set, and its fallback answer takes the rules of `/200.html` | crates/serve/src/headers.rs, canisters/site/src/serve.rs | accept: a default that refused framing would break apps a wallet frames; docs/TENANCY.md, "Site hosts", has the block to set |
 
 ### With a compromised git canister
 
