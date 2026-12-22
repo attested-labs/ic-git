@@ -90,6 +90,10 @@ tools/console-routes-test.mjs
 tools/console-escape-test.mjs
                         the browser and console against hostile /api and query
                         answers: no markup written, gas ledgers pinned; offline
+tools/console-objects-test.mjs
+                        what a voter is shown next to a ballot: git objects
+                        checked against their ids, a lying /api or object
+                        refused, policy ballots written out in full; offline
 tools/console-names-test.mjs
                         the console's Candid field names against the .did of
                         each method it calls, so no field it reads decodes
@@ -159,13 +163,20 @@ order; `truncated` says the list stops short of them all (1000 files, or
 a tree too vast to walk), and then no renames are paired. It reads no
 blob; the lines are the reader's to work out from the two.
 
-The commit view does that: under a commit it lists the files `/diff`
-names and, for each, fetches the two blobs and shows the lines that
-changed, compared in the page itself (the "diff" block of
-`browser/index.html`; `node tools/browser-diff-test.mjs` holds it to
-`git diff`). `#/<repo>/commit/<rev>/<base>` compares any two revs. A
-binary file, a file over a megabyte and two versions more than 2000
-changed lines apart are named and not compared.
+The commit view works the same list out for itself, and does not read
+`/diff`: a voter approves a commit from that view, and the `/api` JSON
+carries no certificate. It reads the commit, the base and the trees
+along the changed paths as git objects (the `get_object` query), takes
+each only if its bytes hash to the id asked for, and compares the two
+trees as `/diff` does, within the same bounds (the "objects" block of
+`browser/index.html`; `node tools/console-objects-test.mjs`). For each
+file it reads the two blobs, checked the same way, and shows the lines
+that changed, compared in the page itself (the "diff" block;
+`node tools/browser-diff-test.mjs` holds it to `git diff`).
+`#/<repo>/commit/<rev>/<base>` compares any two revs. A binary file, a
+file over a megabyte and two versions more than 2000 changed lines
+apart are named and not compared; a change past the bounds is listed as
+far as they go and said to be too large to verify in the browser.
 
 The compare view, `#/<repo>/compare/<head>/<base>` (the base is HEAD
 unless named), is a branch against another: how far each is ahead of
