@@ -1062,9 +1062,13 @@ section "site hosts"
 # canister creates a canister for it, installs the site host module it
 # carries, is its only controller, and copies each commit the site serves
 # to it: the manifest whole, the blobs the host does not hold. The owner
-# pays the creation and first cycles, and gets back what it holds when it
-# is deleted.
+# pays the creation and first cycles, and each byte a copy sends, and gets
+# back what the host holds when it is deleted, as it arrives at the
+# authority, whose own record of the host (get_site_host_record) is what
+# every cycle moves by (docs/TENANCY.md, "Site hosts").
 host_of() { ic "$TEN" get_site_host '("e2e-large")' --query; }
+# A field of the authority's record of it, read as host_field reads.
+rec_field() { ic "$TEN" get_site_host_record '("e2e-large")' --query | sed -E 's/([0-9])_/\1/g' | sed -n "s/^ *$1 = \\(.*\\);\$/\\1/p" | head -1 | sed -E 's/ : [a-z0-9]+$//; s/^opt //; s/"//g'; }
 # A call to the site host, read with its interface (its module carries none).
 at_sh() { local who=$1 m=$2; shift 2; call "$who" "$SH" "$m" "$@" --candid "$ROOT/canisters/site/site.did"; }
 # A field of it, its digit groups joined, its type and quotes gone.
@@ -1082,8 +1086,11 @@ GIT_CYC0=$(git_cycles)
 OUT=$(ic "$TEN" set_site_host '("e2e-large", true)')
 expect "the owner turns one on" "$OUT" 'Ok = opt principal "'
 SH=$(printf '%s' "$OUT" | sed -n 's/.*principal "\([^"]*\)".*/\1/p')
-expect "  ...charged its creation and first cycles" "$(ten_balance)" "^$((BAL_H - 1500000000000))\$"
-expect "  ...asked again, the same one, charged nothing" "$(ic "$TEN" set_site_host '("e2e-large", true)') $(ten_balance)" "principal \"$SH\".* $((BAL_H - 1500000000000))\$"
+# The balance is read once the copy is done: the copy is charged too, on
+# a timer, so the balance alone does not say what the creation cost. The
+# authority's record does.
+expect "  ...charged its creation and first cycles, on the authority's record" "$(rec_field canister) $(rec_field paid)" "^principal $SH 1500000000000\$"
+expect "  ...asked again, the same one, nothing charged or sent" "$(ic "$TEN" set_site_host '("e2e-large", true)') $(rec_field paid)" "principal \"$SH\".* 1500000000000\$"
 INFO=$(cd "$WORK" && dfx canister info "$SH" --identity "$OP" 2>&1 || true)
 expect "  ...the git canister its only controller" "$(flat "$INFO")" "Controllers: $G Module hash"
 expect "  ...running the module the git canister carries" "$(flat "$INFO")" "Module hash: 0x$(ic "$TEN" site_host_module --query | sed -n 's/.*opt "\([0-9a-f]*\)".*/\1/p')"
@@ -1093,6 +1100,10 @@ SH_INSTALLED=$(at_sh "$TEN" status --query | sed -E 's/([0-9])_/\1/g' | sed -n '
 # Four blobs: 200.html is index.html, and git keeps it once.
 expect "  ...and copied the site" "$(host_field commit) $(host_field error) $(host_field sent_blobs)" "^$LARGE_TIP null 4\$"
 H1_INSTR=$(host_field instructions); H1_BYTES=$(host_field sent_bytes)
+# The owner paid for the copy by the byte, at the push price: the blobs
+# sent and the pages staged, in a few charges of the push's base.
+COPY1=$(( BAL_H - 1500000000000 - $(ten_balance) ))
+expect "  ...at its owner's cost, by the byte" "$([ "$COPY1" -ge $((5000 * H1_BYTES)) ] && [ "$COPY1" -le $((5000 * H1_BYTES + 1000000000)) ] && echo "paid $COPY1")" '^paid '
 GIT_CYC1=$(git_cycles)
 SHL="http://$SH.localhost:$PORT"
 expect "at its own origin, the verifying gateway gives the script whole, every chunk checked" "$(fetched "$SHL/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
@@ -1164,7 +1175,10 @@ expect "the host says its cycles" "$HCYC" '^[0-9]+$'
 HMEM=$(at_sh "$TEN" status --query | tr -d '_' | sed -n 's/.*memory = \([0-9]*\).*/\1/p')
 ic "$OP" charge_rent_now >/dev/null
 HCYC2=$(at_sh "$TEN" status --query | tr -d '_' | sed -n 's/.*cycles = \([0-9]*\).*/\1/p')
-expect "  ...above its floor, not topped up" "$([ "$HCYC2" -le "$HCYC" ] && echo kept)" '^kept$'
+expect "  ...above its floor, not topped up" "$([ "$HCYC2" -le "$HCYC" ] && echo kept) $(rec_field top_ups_that_day) $(rec_field topped_up)" '^kept 0 0$'
+if [ "$SPLIT" = 1 ]; then
+  expect "  ...and the tick ignored nothing the git canister answered" "$(flat "$(call "$OP" authority get_git_funding --query)")" 'site_hosts_failure = null'
+fi
 echo "site host: copy of e2e-large ${H1_BYTES} bytes in ${H1_INSTR} instructions; git canister cycles ${GIT_CYC0} -> ${GIT_CYC1}; host held ${HCYC} cycles, memory ${HMEM} bytes"
 # The host stays on: "a site host, upgraded" below upgrades it, and then
 # turns it off.
@@ -1723,6 +1737,10 @@ BAL_OFF=$(ten_balance)
 expect "the owner turns it off" "$(ic "$TEN" set_site_host '("e2e-large", false)')" 'Ok = null'
 BACK=$(( $(ten_balance) - BAL_OFF ))
 expect "  ...its cycles back in the owner's balance" "$([ "$BACK" -gt 0 ] && [ "$BACK" -le "$HCYC3" ] && echo back)" '^back$'
+# Credited as they arrived at the authority, up to what its record says
+# the owner paid in, and once: off again is answered and credits nothing.
+expect "  ...which the authority's record counts off what the owner paid in" "$(rec_field canister) $(rec_field paid)" "^null $((1500000000000 - BACK))\$"
+expect "  ...turned off again, nothing more is credited" "$(ic "$TEN" set_site_host '("e2e-large", false)') $(( $(ten_balance) - BAL_OFF ))" "Ok = null.* $BACK\$"
 expect "  ...and it is gone" "$(host_of) $(at_sh "$TEN" status --query | tr '\n' ' ')" '^\(null\) .*(not found|IC0301|does not exist|no Wasm module|deleted)'
 expect "the site is still served by the git canister" "$(fetched "$LG/main.js") $(same_as "$GW/main.js")" '^200 6000000 same$'
 expect "  ...and its domain too, listed there again" "$(curl -s "http://$HOST/.well-known/ic-domains")" 'large.example'

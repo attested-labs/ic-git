@@ -68,10 +68,22 @@ anything else not listed was fixed before.
 
 ### With a compromised git canister
 
-The authority is meant to hold even then (docs/CANISTER_SPLIT.md).
+The authority is meant to hold even then (docs/CANISTER_SPLIT.md). A
+third review (2026-12-21 on 5b5a44f) found it did not for the cycles of
+site hosts: the hourly top-up deposited a trillion cycles to every
+canister the git canister listed, and a turn-off credited whatever the
+git canister answered. Since 2026-12-22 the authority tops up and
+credits by its own record (docs/TENANCY.md, "Site hosts"): a cycle goes
+only to the canister on record for a repo, which the IC shows the git
+canister alone controlling, once a day at most, and an owner is credited
+what arrives, up to what they paid in. What is left:
 
 | Residual | Where | Plan |
 |---|---|---|
+| The git canister says what a site host holds (only a controller can read it), so it can have each recorded host topped up once a day, 1T from its owner's balance, into a canister it controls; for exempt repos' hosts, two a tick from the authority's own cycles | crates/authority/src/site_hosts.rs | accept: bounded per repo and per day, visible in the owner's balance and `get_site_host_record`; the authority cannot read a canister's balance it does not control |
+| It can keep the cycles of a host it is asked to create (1.5T of the owner's) or to delete (what the host held) | crates/git/src/site_hosts.rs | accept: the owner's own host, nobody else's balance; nothing is credited that did not arrive |
+| Its charges for copies to site hosts are its word, as its push charges are | crates/authority/src/tenancy.rs `charge_copy` | accept: out of the same hourly allowance of push fees, so the bound of #216 holds |
+| At the one adoption of hosts made before the record (the first tick after the upgrade), the list of hosts is its word: a host it listed for a repo that had none is adopted if it alone controls it, and topped up as above | crates/authority/src/site_hosts.rs `adopt` | accept: once; after it a host comes on record only through its owner's `set_site_host` |
 
 ### With a lying replica, boundary node or RPC provider
 

@@ -131,7 +131,8 @@ margin:
 | create_repo | 1B cycles | on creation; also what "positive balance" means |
 | push | 100M + 5K per byte the push stores, or its read's and checks' cost if more, + 5K per byte of the deploy job it hands over (below) | after the pack is read and the push checked, and before it is stored (refused as `[remote rejected]`, with the reason); a push the owner's balance does not cover is not taken in at all (below) |
 | site domains | 100M (the push base), and the DNS lookups | each `set_site_domains` by the owner that the git side takes; refunded when it refuses. The lookups of the domains a list adds (two a domain, about 92M cycles each on a 13-node subnet) are paid whatever they find |
-| site host | 1.5T, then 1T top-ups | each `set_site_host` that creates one; each time the rent timer finds it under 0.5T. Not in `set_pricing`: they are cycles the host holds, and what it holds is the owner's again when it is deleted (section "Site hosts") |
+| site host | 1.5T, then 1T top-ups | each `set_site_host` that creates one; each time the rent timer finds it under 0.5T, once a day at most. Not in `set_pricing`: they are cycles the host holds, and what it holds is the owner's again when it is deleted, up to what the owner paid in (section "Site hosts") |
+| copy to a site host | 100M + 5K per byte sent (the push prices) | each step of a copy, before its bytes go: the blobs the host does not hold yet and the pages staged. Out of the hour's allowance of push fees; a copy the owner does not pay for is not made (section "Site hosts") |
 | storage rent | 5K per byte-year of what the repo's pushes stored | hourly timer, pro rata |
 | EVM action | 50B | each deploy or registry publish (a t-ECDSA signature plus RPC outcalls) |
 | gas markup | 1% (100 bps) | on what each EVM transaction's gas cost, from the gas balance rather than cycles (below); at most 100%; optional in `set_pricing`, null keeps the default |
@@ -1240,17 +1241,30 @@ The git canister makes and keeps it:
 - **Create.** It creates the canister with itself as the only controller
   and installs the site host module it carries (`canisters/site`, built
   first in the release, `ic-git#site-host` below). The answer names the
-  canister. Asked again, the same canister is named and nothing charged.
+  canister. Asked again, the authority answers from its own record: the
+  same canister is named, nothing is charged and nothing sent.
 - **Copy.** At each commit the site serves, on a timer, it sends the
-  host the commit's manifest whole, each page's URL, tree path, git blob
-  id and size, and the blobs the host says it does not hold, inflated, in
-  pieces under 2 MiB; then the commit, with the manifest's hash. The host
-  checks each blob against its id as it completes, keeps it raw so that
-  a chunk of a large file is a slice of it, and certifies the new commit
-  beside the one it serves, in steps of a few billion instructions, and
-  then serves it. Until then it serves the commit before, whole. What a
-  copy sent, and what it cost the git canister in instructions, is in
-  `get_site_host(repo)`, with the commit the host serves and any error.
+  host the blobs the host says it does not hold, inflated, in pieces
+  under 2 MiB; then the commit's manifest whole, each page's URL, tree
+  path, git blob id and size; then the commit, with the manifest's hash.
+  The host checks each blob against its id as it completes, keeps it raw
+  so that a chunk of a large file is a slice of it, and certifies the new
+  commit beside the one it serves, in steps of a few billion
+  instructions, and then serves it. Until then it serves the commit
+  before, whole. What a copy sent, and what it cost the git canister in
+  instructions, is in `get_site_host(repo)`, with the commit the host
+  serves and any error.
+
+  A copy goes in steps, and the git canister's worker gives each site
+  due one step in turn (its first finds what the host lacks, each next
+  sends up to 16 MiB of blobs, the last stages the pages and names the
+  commit), so a large copy holds up no other site's by more than a step
+  at a time. The owner pays for every byte before it is sent (below,
+  "Cycles"). A copy that fails is tried again after a minute, then two,
+  doubling up to an hour; a host the IC shows with no module (it ran
+  dry, and the IC took its code) is installed again and sent the site
+  whole. A repo's host is begun at most 96 copies a day (UTC): one past
+  that waits for the next day, and `get_site_host` says so.
 - **Serve.** As `/site/<repo>/` does, chunks and the `200.html` fallback
   included (section "Large files and deep links"), each answer certified,
   plus `/.well-known/ic-git-site`: `{"repo", "commit", "git_canister"}`,
@@ -1268,29 +1282,92 @@ The git canister makes and keeps it:
 - **Upgrade.** After the git canister is upgraded, a timer upgrades each
   site host to the module the new build carries, one at a time, and
   copies its site again if anything changed.
-- **Delete.** Off, the host sends the cycles it holds to the
-  authority, which credits them to the owner's balance, less what it
-  must keep against freezing and 100 billion for the call (which the IC
-  holds back until the call is answered); then the git canister stops
-  and deletes it. A host too short of cycles to send any is deleted all
-  the same.
+- **Delete.** Off, the host sends the cycles it holds to the git
+  canister, less what it must keep against freezing and 100 billion for
+  the call (which the IC holds back until the call is answered); the git
+  canister keeps them owed to the repo, stops and deletes the host, and
+  hands them to the authority in a call that carries them
+  (`site_host_returned`). The authority credits the owner what arrives,
+  up to what its record says the owner paid in for the host (below). A
+  host too short of cycles to send any is deleted all the same. A
+  turn-off that fails part way, or whose answer is lost, is made again:
+  what was drained stays owed until the authority has taken it, and is
+  credited once.
 
 Only its controllers write to a site host, and the git canister is its
 only one: no person, not the operator, can change what it serves but by
 a push the site serves.
 
-Cycles are the owner's (section "Money"): turning one on charges 1.5
-trillion (`SITE_HOST_CYCLES`: the IC's creation fee, 500 billion on a
-13-node subnet, and the rest for the host), refunded if the git side
-refuses. The rent timer reads each host's balance (the git canister, its
-controller, reads it from the IC's `canister_status`, which answers for a
-frozen host too), and one under 0.5 trillion (`SITE_HOST_FLOOR`) gets 1
-trillion (`SITE_HOST_TOP_UP`), charged to the owner; an owner who cannot
-pay is skipped, and a host never topped up eventually freezes and serves
-nothing until it is, at the next timer after the owner pays. An
-operator's call and an exempt repo pay nothing. A host's own costs are
-its storage (about 4 trillion cycles a GiB a year on a 13-node subnet)
-and the certification at each commit; queries are free.
+**Cycles** are the owner's (section "Money"), and every movement of
+them goes by the authority's own record of the repo's host
+(`get_site_host_record(repo)` on the authority: the canister, what the
+owner has paid in and not had back, the top-ups), never by what the git
+canister says. Until 2026-12-22 the top-up and both refunds went by the
+git canister's word (an audit high).
+
+- **On** charges 1.5 trillion (`SITE_HOST_CYCLES`: the IC's creation
+  fee, 500 billion on a 13-node subnet, and the rest for the host), sent
+  with the call. What the git canister did not keep of them is refunded,
+  by the IC's own count of what came back with the answer; cycles a
+  refused creation sends back are credited as they arrive. What was
+  kept is on the record as paid in.
+- **The top-up.** The rent timer asks the git canister what the hosts on
+  the authority's record hold, 25 repos a call, up to 200 a tick and on
+  from there at the next (the git canister, their controller, reads each
+  from the IC's `canister_status`, which answers for a frozen host too,
+  all of a page at once). One under 0.5 trillion (`SITE_HOST_FLOOR`)
+  gets 1 trillion (`SITE_HOST_TOP_UP`), charged to the owner and counted
+  as paid in: only the canister on record, once a tick, once a day at
+  most (a trillion holds 90 GiB for a day; no host burns that), only
+  after the IC's `canister_info` shows the git canister as its one
+  controller, and never when it would leave the authority's own liquid
+  balance under its floor. An answer that names a repo with no host on
+  record, another canister, or a repo twice is ignored, and
+  `get_git_funding().site_hosts_failure` says so, as it says a read or a
+  deposit that failed. An owner who cannot pay is skipped, and a host
+  never topped up eventually freezes and serves nothing until it is, at
+  the next timer after the owner pays.
+- **A copy** is charged to the owner by the byte, at the push prices
+  (100 million a charge and 5,000 cycles a byte), before the bytes go:
+  the git canister inflates and sends each one, and pays the IC for the
+  call that carries it (on a 13-node subnet the IC's published fee is
+  260,000 cycles a call and 1,000 a byte of its payload). Only what is
+  sent: the host is asked which blobs it lacks, so a file that did not
+  change is neither sent nor charged, and the pages staged (a page's URL
+  and path, and 64 bytes). The fee comes out of the owner's hourly
+  allowance of push fees (section "Money"); a step that does not fit it,
+  or that the balance does not cover, is not sent, `get_site_host` says
+  why, and it is tried again (above). Whatever began the copy pays the
+  same way: a push or an approval that moved the site, a new root, the
+  host turned on (the whole site), a copy tried again (what has not
+  arrived yet; bytes charged and not sent are not charged twice), the
+  git canister's upgrade (nothing, for a host that is current). Until
+  2026-12-22 nobody was charged, and a branch moved back and forth
+  between two large trees had the git canister send a whole tree each
+  time at its own cost (an audit medium). What the git canister still
+  pays itself is what begins a copy: the walk of the bundle and the
+  asks, which the 96 copies a day bound.
+- **Off** credits the owner what arrives at the authority, up to what
+  the record says they paid in and have not had back: the creation and
+  the top-ups, less earlier returns. Nothing is credited by what the
+  turn-off answers.
+- An operator's call and an exempt repo pay nothing, and nothing is
+  counted as paid in: those cycles are the authority's own, at most two
+  top-ups a tick, and come back to it.
+
+A host made before 2026-12-22 has no record: at its first tick after
+the upgrade the authority adopts, once, each host the git canister
+lists for a repo it knows, if the IC shows the git canister as its one
+controller, with nothing paid in. Its creation is not counted: until
+then an operator's call and an exempt repo made a host from the
+authority's own cycles, and nothing says which host was paid for by
+whom, so turning an adopted host off credits its owner only the top-ups
+charged since. The cycles still come back to the authority, and an
+operator who knows the owner paid can deposit them for the owner (`deposit_for`).
+
+A host's own costs are its storage (about 4 trillion cycles a GiB a
+year on a 13-node subnet) and the certification at each commit; queries
+are free.
 
 **Domains.** A site with a host is served at its domains (section
 "Custom domains") by the host, not by the git canister. The list is the

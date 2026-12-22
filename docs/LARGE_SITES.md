@@ -132,7 +132,10 @@ and for pages that use relative paths.
 - **Cycles.** Creation and a deposit are charged to the site's owner,
   like any of the owner's fees, and the git canister tops its site hosts
   up from the owner's balance as it watches its own. A site turned off
-  is stopped and deleted, and its cycles return.
+  is stopped and deleted, and its cycles return. (As built, the
+  authority tops them up and credits what returns by its own record,
+  and the owner pays for each copy's bytes: docs/TENANCY.md, "Site
+  hosts".)
 - **Headers.** No sandbox: the origin is the site's own. The site's
   headers (a CSP among them) come from a file in the repo, as certified
   headers.

@@ -132,8 +132,12 @@ canister already serves at `/site/<repo>/`, so controlling one gives it
 no power it did not have: it chooses what a site serves either way, and
 a site's commit is still the one the authority's ballots approve. The
 cycles a site host is made with are the owner's, charged by the
-authority and attached to its call; the git canister spends nothing of
-its own on one. A second instance of the governor module governs it.
+authority and attached to its call, and the bytes of each copy are the
+owner's to pay, charged by the authority before they are sent
+(2026-12-22; until then nobody paid for a copy). What the git canister
+spends of its own on a host is what begins a copy, the walk of the
+bundle and the asks, at most 96 times a day a repo (docs/TENANCY.md,
+"Site hosts"). A second instance of the governor module governs it.
 For a repo with no votes required it decides what deploys (the tip); for
 any other repo it can only propose, and the authority checks.
 
@@ -177,6 +181,15 @@ acts.**
                                            // and counts no rent (all 2026-11)
     publish_git_record(commit, module_sha256)   // the git canister's own module
                                                 // record (phase 3, step 12)
+    charge_copy(repo, seq, bytes)          // the owner pays for the bytes of a
+                                           // step of a copy to the repo's site
+                                           // host, before they are sent; within
+                                           // the hour's allowance of push fees
+                                           // (2026-12-22)
+    site_host_returned(repo)               // with cycles a site host held: the
+                                           // owner is credited what arrives, up
+                                           // to what the authority's record says
+                                           // they paid in (2026-12-22)
 
     Artifact = record { path: text; blob: blob; proof: vec blob }
       // proof: the raw commit object, then each tree object on the path
@@ -202,6 +215,13 @@ acts.**
     release_job(repo)                      // deploy_now: the job, in the reply
                                            // (staged in chunks, step 12)
     record_artifact(repo, kind)            // a registry publish: Artifact + proof
+    set_site_host(repo, on, cycles)        // with the cycles of its creation;
+                                           // what the git side kept of them the
+                                           // authority reads from the IC
+    site_host_cycles(repos)                // what the hosts on the authority's
+                                           // record hold, a page of 25 a call
+                                           // (2026-12-22; site_hosts() before,
+                                           // every host in one call)
 
 The authority checks a proof by recomputing each object's id (SHA-1 with
 collision detection over `"<type> <len>\0" + body`), the first against the
@@ -1585,7 +1605,19 @@ the authority signs a site record only for bytes proven to be in an
 approved commit. It can also charge owners for pushes nobody made, but
 no charge for more than a push comes to, and no owner more than the
 hour's allowance of push fees (2T by default; docs/TENANCY.md, "Money";
-2026-11, audit item 7). What it cannot do: install unapproved code into
+2026-11, audit item 7): the charges for copies to site hosts come out
+of the same allowance. Of site hosts' cycles (2026-12-22, an audit
+high; docs/TENANCY.md, "Site hosts") it can have each host on the
+authority's record topped up once a day, a trillion cycles from its
+owner's balance into a canister it controls, by saying the host holds
+less than it does, and for exempt repos' hosts two a tick from the
+authority's own; it can keep the cycles of a host it is asked to make
+or to delete. It cannot have a cycle sent to a canister that is not on
+the authority's record for the repo, or that the IC does not show it
+alone controlling, nor a repo with no host on record charged a top-up,
+nor an owner credited more than arrives at the authority, nor more than
+the owner paid in. Until then the authority topped up whatever it
+listed and refunded whatever it answered. What it cannot do: install unapproved code into
 a governed backend, make the registry attest bytes a commit does not
 contain, or have a repo announced in the name service under another
 repo's label, which the authority makes from the name and keeps unique
