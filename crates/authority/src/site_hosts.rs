@@ -315,8 +315,14 @@ async fn top_up_one(
         crate::tenancy::refund_action(payer, SITE_HOST_TOP_UP);
         return Ok(false);
     }
-    // Counted before the deposit, as the charge is taken before it.
+    // Counted before the deposit, as the charge is taken before it; and
+    // paid in before it too, as a creation is: a host turned off while
+    // the deposit is on its way may send these cycles back before this
+    // goes on, and they are credited up to what is on record then.
     (r.top_up_day, r.top_ups_that_day, r.confirmed_ns) = (day, today(&r) + 1, now_ns());
+    if payer.is_some() {
+        r.paid = r.paid.saturating_add(SITE_HOST_TOP_UP);
+    }
     save(repo, &r);
     if payer.is_none() {
         *own_paid += 1;
@@ -325,14 +331,14 @@ async fn top_up_one(
     let mut r = get(repo).unwrap_or_default();
     if let Err(e) = sent {
         crate::tenancy::refund_action(payer, SITE_HOST_TOP_UP);
+        if payer.is_some() {
+            r.paid = r.paid.saturating_sub(SITE_HOST_TOP_UP);
+        }
         if r.top_up_day == day {
             r.top_ups_that_day = r.top_ups_that_day.saturating_sub(1);
-            save(repo, &r);
         }
+        save(repo, &r);
         return Err(Not::Skip(format!("{repo}'s host was not topped up (deposit_cycles: {e}); its owner was refunded")));
-    }
-    if payer.is_some() {
-        r.paid = r.paid.saturating_add(SITE_HOST_TOP_UP);
     }
     r.last_top_up_ns = now_ns();
     r.topped_up = r.topped_up.saturating_add(SITE_HOST_TOP_UP);
@@ -531,6 +537,8 @@ mod tests {
         infos: Cell<u32>,
         sent: RefCell<Vec<(Principal, u64)>>,
         refuse: Cell<bool>,
+        /// What happens while a deposit is on its way.
+        during: RefCell<Option<Box<dyn Fn()>>>,
         own: Cell<u64>,
     }
 
@@ -553,6 +561,7 @@ mod tests {
                 infos: Cell::new(0),
                 sent: RefCell::new(Vec::new()),
                 refuse: Cell::new(false),
+                during: RefCell::new(None),
                 own: Cell::new(100 * T),
             }
         }
@@ -577,6 +586,9 @@ mod tests {
                 }
                 self.sent.borrow_mut().push((c, n));
                 self.own.set(self.own.get() - n);
+                if let Some(f) = self.during.borrow().as_ref() {
+                    f();
+                }
                 Ok(())
             };
             block_on(top_up(self.git, &own, &info, &deposit))
@@ -631,6 +643,31 @@ mod tests {
         assert_eq!((r.paid, r.topped_up, r.top_ups_that_day), (SITE_HOST_TOP_UP, SITE_HOST_TOP_UP, 1));
         assert!(r.confirmed_ns > 0 && r.last_top_up_ns > 0);
         assert_eq!(get("h-victim"), None);
+    }
+
+    /// A host turned off while its top-up is on its way: the cycles that
+    /// come back, the top-up among them, are the owner's again, and a
+    /// deposit that fails leaves what was paid in as it was.
+    #[test]
+    fn a_top_up_is_paid_in_before_it_is_sent() {
+        let w = World::new(true);
+        let owner = owned("h-race", 35);
+        let host = w.host(45);
+        paid_in("h-race", SITE_HOST_CYCLES);
+        turned_on("h-race", host);
+        *w.side.pages.borrow_mut() = Some(vec![of("h-race", host, Some(0))]);
+        let before = crate::tenancy::balance(&owner);
+        w.refuse.set(true);
+        w.tick().unwrap_err();
+        assert_eq!((crate::tenancy::balance(&owner), get("h-race").unwrap().paid), (before, SITE_HOST_CYCLES));
+        w.refuse.set(false);
+        *w.during.borrow_mut() = Some(Box::new(|| {
+            turned_off("h-race");
+            assert_eq!(returned("h-race", 10 * T), SITE_HOST_CYCLES + SITE_HOST_TOP_UP);
+        }));
+        assert_eq!(w.tick(), Ok(1));
+        assert_eq!(crate::tenancy::balance(&owner), before + SITE_HOST_CYCLES, "charged the top-up, credited all that was paid in");
+        assert_eq!(get("h-race").unwrap().paid, 0, "and nothing is owed on a host that is gone");
     }
 
     /// A host is topped up at most `TOP_UPS_PER_DAY` a day, however often

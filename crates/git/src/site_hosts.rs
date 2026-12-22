@@ -30,7 +30,7 @@
 //!   failed is tried again after a minute, then two, doubling up to an
 //!   hour (`backoff`); a host the IC shows with no module is installed
 //!   again.
-//! - **Domains** (`send_domains`, in each copy): the site's domains, which
+//! - **Domains** (`send_domains`, at each step of a copy): the site's domains, which
 //!   the host serves and lists at `/.well-known/ic-domains`, and this
 //!   canister then does not (site.rs `hosted`). On and off move them.
 //! - **Off** (`turn_off`): the host's cycles drained to this canister and
@@ -839,8 +839,9 @@ pub async fn sync<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
     Ok(())
 }
 
-/// One step of the repo's copy, its turn taken: the first sends the
-/// site's domains and finds what the host lacks (`begin`), each next one
+/// One step of the repo's copy, its turn taken: each sends the site's
+/// domains if they are not the ones the host took last; the first finds
+/// what the host lacks (`begin`), each next one
 /// sends up to `COPY_STEP` bytes of blobs, paid for first (`send_some`),
 /// and the last stages the pages and names the commit (`finish`). A step
 /// that fails drops the copy's plan: tried again, it begins by asking the
@@ -848,8 +849,13 @@ pub async fn sync<H: Host>(repo: &str, host: &H) -> Result<(), Failed> {
 pub async fn step<H: Host>(repo: &str, host: &H) -> Result<Progress, Failed> {
     let _turn = Turn::take(repo).map_err(Failed::Call)?;
     let start = instructions();
-    let Some(mut plan) = PLANS.with(|p| p.borrow_mut().remove(repo)) else {
-        send_domains(repo, host).await?;
+    let plan = PLANS.with(|p| p.borrow_mut().remove(repo));
+    // At every step: a list changed while the copy waits its next turn
+    // asks for no turn of its own (the repo is in the queue already), and
+    // the commit and the pages, which the last step reads again, do not
+    // show it.
+    send_domains(repo, host).await?;
+    let Some(mut plan) = plan else {
         let Some(mut plan) = begin(repo, host).await? else { return Ok(Progress::Done) };
         plan.instructions = instructions().saturating_sub(start);
         PLANS.with(|p| p.borrow_mut().insert(repo.to_string(), plan));
@@ -1347,6 +1353,15 @@ mod tests {
         assert_eq!(*host.asked.borrow(), ["set_domains"], "the list, and no copy");
         let file = site_canister::serve::http_request("/.well-known/ic-domains", "GET", None);
         assert_eq!(file.body, b"app.example\nwww.app.example\n");
+
+        // A list that changes between a copy's steps goes with the next.
+        site("dom", b"app, again");
+        assert!(block_on(step("dom", &host)).unwrap() == Progress::More);
+        crate::site::set_domains("dom", vec!["app.example".into()], vec!["app.example".into()]).unwrap();
+        block_on(sync("dom", &host)).unwrap();
+        assert_eq!(get_host("dom").domains, Some(vec!["app.example".to_string()]));
+        let file = site_canister::serve::http_request("/.well-known/ic-domains", "GET", None);
+        assert_eq!(file.body, b"app.example\n");
     }
 
     /// A site of `n` files of `size` bytes each under dist/, each file's
