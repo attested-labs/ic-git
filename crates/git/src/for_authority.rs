@@ -15,7 +15,7 @@
 
 use crate::{mirror, store};
 use candid::Principal;
-use ic_git_types::git_side::{Attested, Cover, DeployConfigs, GitSide, PushPolicy, RecordKind, Release, Retry, SiteHostChange, SiteHostOf, Standing};
+use ic_git_types::git_side::{Attested, Cover, DeployConfigs, GitSide, Paid, PushPolicy, RecordKind, Release, Retry, SiteHostChange, SiteHostOf, Standing};
 use ic_git_types::oid::Oid;
 use ic_git_types::side::{ready, Fut, Reply};
 use ic_git_types::wire::{pieces, Staged, MAX_CHUNK, MAX_STAGED_BYTES};
@@ -151,32 +151,37 @@ impl GitSide for Git {
         ready(Ok(crate::site::get_config(repo).map(|c| c.domains)))
     }
 
-    fn set_site_host<'a>(&'a self, repo: &'a str, on: bool, cycles: u64) -> Fut<'a, Reply<Result<SiteHostChange, String>>> {
+    /// In one canister no cycles come with the call: a host that was
+    /// created kept them all, as its owner is charged, and anything else
+    /// kept none.
+    fn set_site_host<'a>(&'a self, repo: &'a str, on: bool, cycles: u64) -> Fut<'a, Reply<Paid<Result<SiteHostChange, String>>>> {
         Box::pin(async move {
             if let Err(e) = crate::transfer::check_unfrozen() {
-                return Ok(Err(e));
+                return Ok(Paid { answer: Err(e), kept: 0 });
             }
             if on {
                 let had = crate::site_hosts::get(repo).is_some();
-                Ok(crate::site_hosts::turn_on(repo, cycles).await.map(|id| SiteHostChange { canister: Some(id), spent: if had { 0 } else { cycles }, returned: 0 }))
+                let made = crate::site_hosts::turn_on(repo, cycles).await;
+                let spent = if had || made.is_err() { 0 } else { cycles };
+                Ok(Paid { answer: made.map(|id| SiteHostChange { canister: Some(id), spent, returned: 0 }), kept: spent })
             } else {
-                // Its cycles go back where they were paid from: the
-                // authority, or, in one canister, this one.
-                let to = crate::peer::AUTHORITY.get().unwrap_or_else(ic_cdk::api::canister_self);
-                Ok(crate::site_hosts::turn_off(repo, to).await.map(|returned| SiteHostChange { canister: None, spent: 0, returned }))
+                // Its cycles come to this canister, and from it to the
+                // authority in a call of their own (site_hosts::settle).
+                let answer = crate::site_hosts::turn_off(repo).await.map(|returned| SiteHostChange { canister: None, spent: 0, returned });
+                Ok(Paid { answer, kept: 0 })
             }
         })
     }
 
+    /// Every host, each with what it holds: for an authority from before
+    /// 2026-12-22, which tops up from this list, and for the one adoption
+    /// of the hosts made before the authority kept a record.
     fn site_hosts<'a>(&'a self) -> Fut<'a, Reply<Vec<SiteHostOf>>> {
-        Box::pin(async move {
-            let mut out = Vec::new();
-            for (repo, h) in crate::site_hosts::list() {
-                let cycles = crate::site_hosts::cycles_of(h.canister).await;
-                out.push(SiteHostOf { repo, canister: h.canister, cycles });
-            }
-            Ok(out)
-        })
+        Box::pin(async move { Ok(crate::site_hosts::read(crate::site_hosts::list().into_iter().map(|(repo, h)| (repo, h.canister)).collect()).await) })
+    }
+
+    fn site_host_cycles<'a>(&'a self, repos: Vec<String>) -> Fut<'a, Reply<Vec<SiteHostOf>>> {
+        Box::pin(async move { Ok(crate::site_hosts::read_page(repos).await) })
     }
 
     fn check_new_repo<'a>(&'a self, name: &'a str) -> Fut<'a, Reply<Result<String, String>>> {

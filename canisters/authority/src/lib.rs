@@ -205,6 +205,26 @@ async fn publish_site_host_record(m: wire::PublishSiteHostRecord) -> Result<Publ
     for_git::publish_site_host_record(&m.commit, &m.module_sha256, peer::canister_info).await
 }
 
+/// `AuthoritySide::site_host_returned`: cycles a site host of the repo
+/// held, with the call. This canister takes them all and counts what it
+/// took itself: the repo's owner is credited that much, as far as this
+/// canister's record says they paid for the host and have not had back
+/// (site_hosts::returned), and the rest is this canister's own. Answers
+/// the credit.
+#[ic_cdk::update(guard = "from_git")]
+fn site_host_returned(m: wire::SiteHostReturned) -> u64 {
+    let arrived = ic_cdk::api::msg_cycles_accept(ic_cdk::api::msg_cycles_available());
+    ic_git_authority::site_hosts::returned(&m.repo, u64::try_from(arrived).unwrap_or(u64::MAX))
+}
+
+/// `AuthoritySide::charge_copy`: the repo's owner pays for the bytes the
+/// git canister is about to send the repo's site host. `Err` says why
+/// not, and nothing is sent.
+#[ic_cdk::update(guard = "from_git")]
+fn charge_copy(m: wire::ChargeCopy) -> Result<(), String> {
+    tenancy::charge_copy(&m.repo, m.seq, m.bytes)
+}
+
 /// Send `cycles` of this canister's own to the git canister (operators):
 /// what an operator's repos, which pay nothing, cost it. The timer funds
 /// it from what tenants pay (`get_git_funding`).
@@ -774,7 +794,7 @@ fn set_pricing(p: tenancy::Pricing) -> Result<(), String> {
 async fn charge_rent_now() -> (u32, u64) {
     let rent = tenancy::charge_rent_all();
     let _ = funding::top_up_git().await;
-    funding::top_up_site_hosts().await;
+    let _ = funding::top_up_site_hosts().await;
     rent
 }
 
@@ -1219,6 +1239,14 @@ async fn set_site_domains(repo: String, domains: Vec<String>) -> Result<(), Stri
 #[ic_cdk::update]
 async fn set_site_host(repo: String, on: bool) -> Result<Option<candid::Principal>, String> {
     tenancy::set_site_host(&repo, &caller(), operator(), on).await
+}
+
+/// What this canister has on record of the repo's site host: the
+/// canister it tops up, what the owner has paid in for it and not had
+/// back (the most a turn-off credits), and its top-ups.
+#[ic_cdk::query]
+fn get_site_host_record(repo: String) -> Option<ic_git_authority::site_hosts::HostRecord> {
+    ic_git_authority::site_hosts::get(&repo)
 }
 
 // --- Track A: EVM deployment (phases E0/E1; see ROADMAP.md) ------------------

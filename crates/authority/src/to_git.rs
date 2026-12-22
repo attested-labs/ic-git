@@ -105,14 +105,20 @@ pub async fn set_site_domains(repo: &str, domains: Vec<String>, proven: Vec<Stri
     via!(set_site_domains(repo, domains, proven))
 }
 
-/// Turn the site's host on, with `cycles` for it, or off.
-pub async fn set_site_host(repo: &str, on: bool, cycles: u64) -> Reply<Result<ic_git_types::git_side::SiteHostChange, String>> {
+/// Turn the site's host on, with `cycles` for it, or off. The answer
+/// comes with what the git side kept of the cycles.
+pub async fn set_site_host(repo: &str, on: bool, cycles: u64) -> Reply<ic_git_types::git_side::Paid<Result<ic_git_types::git_side::SiteHostChange, String>>> {
     via!(set_site_host(repo, on, cycles))
 }
 
 /// Every site host, by repo.
 pub async fn site_hosts() -> Reply<Vec<ic_git_types::git_side::SiteHostOf>> {
     via!(site_hosts())
+}
+
+/// The site hosts of these repos, a page at most, and what each holds.
+pub async fn site_host_cycles(repos: Vec<String>) -> Reply<Vec<ic_git_types::git_side::SiteHostOf>> {
+    via!(site_host_cycles(repos))
 }
 
 /// The site's domains as the git side holds them (`None`: no site). Read

@@ -112,4 +112,31 @@ pub trait AuthoritySide {
         let _ = (commit_hex, module_sha256_hex);
         Box::pin(std::future::ready(Ok(Err("this authority publishes no site host record".into()))))
     }
+
+    /// Cycles a site host held, back from the git side: over messages they
+    /// come with the call, and the authority counts what it took of them
+    /// itself. The repo's owner is credited with them, as far as the
+    /// authority's own record says they paid for the repo's host and have
+    /// not had back (authority site_hosts.rs); the rest is the authority's
+    /// own. The git side keeps what a host returned owed to the repo until
+    /// this has answered, so a turn-off whose answer was lost, or that
+    /// stopped after the host was drained, still ends in the one credit.
+    /// Answers what was credited. An authority from before 2026-12-22 has
+    /// no such method.
+    fn site_host_returned<'a>(&'a self, repo: &'a str, cycles: u64) -> Fut<'a, Reply<u64>> {
+        let _ = (repo, cycles);
+        Box::pin(std::future::ready(Err(crate::side::Failure::NotDelivered("this authority takes no site host's cycles back".into()))))
+    }
+
+    /// Charge the repo's owner for `bytes` the git side is about to send
+    /// the repo's site host (a step of a copy), at the price of a byte
+    /// pushed, within the hour's allowance of push fees. `seq` numbers the
+    /// charge for the repo: one asked again, its answer lost, is charged
+    /// once. The callee's `Err` says why the owner does not pay, and the
+    /// git side sends nothing. An authority from before 2026-12-22 has no
+    /// such method, and no copy is made until it has.
+    fn charge_copy<'a>(&'a self, repo: &'a str, seq: u64, bytes: u64) -> Fut<'a, Reply<Result<(), String>>> {
+        let _ = (repo, seq, bytes);
+        Box::pin(std::future::ready(Err(crate::side::Failure::NotDelivered("this authority charges no copy".into()))))
+    }
 }

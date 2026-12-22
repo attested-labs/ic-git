@@ -39,6 +39,27 @@ impl Transport for Canister {
         })
     }
 
+    /// What the callee kept is what the IC did not refund with its
+    /// answer, read as the answer is: the IC's count, whatever the answer
+    /// says.
+    fn call_paid_kept<'a>(&'a self, method: &'static str, arg: Vec<u8>, cycles: u64) -> Fut<'a, Reply<(Vec<u8>, u64)>> {
+        Box::pin(async move {
+            let Some(id) = (self.id)() else {
+                return Err(Failure::NotDelivered(format!("{method}: the other canister is not named yet")));
+            };
+            match Call::unbounded_wait(id, method).with_raw_args(&arg).with_cycles(cycles as u128).await {
+                Ok(reply) => {
+                    let refunded = u64::try_from(ic_cdk::api::msg_cycles_refunded()).unwrap_or(u64::MAX);
+                    Ok((reply.into_bytes(), cycles.saturating_sub(refunded)))
+                }
+                Err(CallFailed::CallRejected(e)) if e.reject_code() == Ok(RejectCode::SysUnknown) => {
+                    Err(Failure::Lost(format!("{method}: {e}")))
+                }
+                Err(e) => Err(Failure::NotDelivered(format!("{method}: {e}"))),
+            }
+        })
+    }
+
     fn call<'a>(&'a self, method: &'static str, arg: Vec<u8>) -> Fut<'a, Reply<Vec<u8>>> {
         Box::pin(async move {
             let Some(id) = (self.id)() else {

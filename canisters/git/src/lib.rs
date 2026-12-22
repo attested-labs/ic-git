@@ -218,17 +218,28 @@ async fn set_site_domains(m: wire::SetSiteDomains) -> Result<(), String> {
 }
 
 /// `GitSide::set_site_host`: turn the site's host on, with the cycles
-/// sent with the call, or off, its cycles sent back; the authority
-/// decided who may, and charged for it.
+/// sent with the call, or off, its cycles handed to the authority in a
+/// call of their own (`site_host_returned`); the authority decided who
+/// may, and charged for it. What this canister kept of the cycles sent
+/// the authority reads from the IC, not from this answer.
 #[ic_cdk::update(guard = "from_authority")]
 async fn set_site_host(m: wire::SetSiteHost) -> Result<ic_git_types::git_side::SiteHostChange, String> {
-    answered(GIT.set_site_host(&m.repo, m.on, m.cycles).await)
+    answered(GIT.set_site_host(&m.repo, m.on, m.cycles).await).answer
 }
 
-/// `GitSide::site_hosts`: every site host, which the authority tops up.
+/// `GitSide::site_hosts`: every site host and what it holds. An
+/// authority from before 2026-12-22 tops up from it; one from after reads
+/// it once, to take the hosts made before then on its record.
 #[ic_cdk::update(guard = "from_authority")]
 async fn site_hosts(_m: wire::SiteHosts) -> Vec<ic_git_types::git_side::SiteHostOf> {
     answered(GIT.site_hosts().await)
+}
+
+/// `GitSide::site_host_cycles`: what the hosts of these repos hold, a
+/// page of them at most, read from the IC all at once.
+#[ic_cdk::update(guard = "from_authority")]
+async fn site_host_cycles(m: wire::SiteHostCycles) -> Vec<ic_git_types::git_side::SiteHostOf> {
+    answered(GIT.site_host_cycles(m.repos).await)
 }
 
 /// A repo's site host, if it has one: its canister, the module and

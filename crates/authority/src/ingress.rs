@@ -20,6 +20,8 @@ pub const RULES: &[(&str, Rule)] = &[
     ("notify", GIT),
     ("publish_git_record", GIT),
     ("publish_site_host_record", GIT),
+    ("site_host_returned", GIT),
+    ("charge_copy", GIT),
     // Deposits of attached cycles.
     ("deposit", WITH_CYCLES),
     ("deposit_for", WITH_CYCLES),
@@ -119,6 +121,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("get_git_canister", READ),
     ("get_mirrors_pending", READ),
     ("get_git_funding", READ),
+    ("get_site_host_record", READ),
     ("cycle_balance", READ),
     ("registry_pending_records", READ),
     ("list_authorized", READ),

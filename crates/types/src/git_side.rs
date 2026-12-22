@@ -324,19 +324,41 @@ pub trait GitSide {
     /// side creates and is the only controller of. On, `cycles` pay for it
     /// (its creation, and what it holds after): over messages they come
     /// with the call, and the git side takes them only once it creates
-    /// one. Off, the host's cycles are sent back to the authority, and it
-    /// is deleted. A side without site hosts (one from before 2026-12)
-    /// has no such method.
-    fn set_site_host<'a>(&'a self, repo: &'a str, on: bool, cycles: u64) -> Fut<'a, Reply<Result<SiteHostChange, String>>> {
+    /// one. Off, the host's cycles go back to the authority in a call of
+    /// their own (`AuthoritySide::site_host_returned`), and it is deleted.
+    /// The answer comes with what the git side kept of the cycles sent
+    /// (`Paid::kept`): over messages the IC's own count of what did not
+    /// come back with the answer, never the git side's word. A side
+    /// without site hosts (one from before 2026-12) has no such method.
+    fn set_site_host<'a>(&'a self, repo: &'a str, on: bool, cycles: u64) -> Fut<'a, Reply<Paid<Result<SiteHostChange, String>>>> {
         let _ = (repo, on, cycles);
         Box::pin(std::future::ready(Err(crate::side::Failure::NotDelivered("this git side has no site hosts".into()))))
     }
 
-    /// Every site host, by repo: what the authority tops up from the
-    /// owners' balances.
+    /// Every site host, by repo. The authority reads it once, to take on
+    /// record the hosts made before it kept one (2026-12), and from a git
+    /// side that has no `site_host_cycles`.
     fn site_hosts<'a>(&'a self) -> Fut<'a, Reply<Vec<SiteHostOf>>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
+
+    /// The site hosts of these repos, at most `SITE_HOST_PAGE` of them,
+    /// each with what it holds: what the authority asks, a page at a time,
+    /// of the hosts it has on record, to top up the ones under the floor.
+    /// A repo with no host is left out. Read-only. A git side from before
+    /// 2026-12-22 has no such method.
+    fn site_host_cycles<'a>(&'a self, repos: Vec<String>) -> Fut<'a, Reply<Vec<SiteHostOf>>> {
+        let _ = repos;
+        Box::pin(std::future::ready(Err(crate::side::Failure::NotDelivered("this git side reads no site hosts by name".into()))))
+    }
+}
+
+/// The answer to a call that carried cycles, and how many of them the
+/// callee kept: over messages, what the IC did not refund with the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paid<T> {
+    pub answer: T,
+    pub kept: u64,
 }
 
 /// What `GitSide::set_site_host` did.
@@ -345,9 +367,13 @@ pub struct SiteHostChange {
     /// The site's host, when turned on.
     pub canister: Option<Principal>,
     /// Of the cycles sent with the call, what the creation took: none when
-    /// the site had its host already.
+    /// the site had its host already. The git side's word: the authority
+    /// charges by what the IC says was kept (`Paid::kept`).
     pub spent: u64,
-    /// The cycles the host held, sent back to the authority, when turned off.
+    /// The cycles the host held that the authority took in this call
+    /// (`AuthoritySide::site_host_returned`), when turned off. The git
+    /// side's word, and no credit is made by it: the authority credits
+    /// what arrived, as it arrives.
     pub returned: u64,
 }
 
@@ -363,6 +389,17 @@ pub struct SiteHostOf {
     #[serde(default)]
     pub cycles: Option<u128>,
 }
+
+/// The most repos one `GitSide::site_host_cycles` asks about: the git side
+/// reads each host's status from the IC, all at once, and answers within
+/// one bounded wait.
+pub const SITE_HOST_PAGE: usize = 25;
+
+/// The most bytes one `AuthoritySide::charge_copy` charges for: a step of
+/// a copy (git site_hosts.rs `COPY_STEP`) and the largest blob a host
+/// takes (64 MiB) past it, or the pages of the largest site. The
+/// authority refuses a charge for more: no step comes to it.
+pub const MAX_COPY_CHARGE_BYTES: u64 = 96 << 20;
 
 /// What a site host is created with, charged to its site's owner: the
 /// IC's fee for creating a canister on a 13-node subnet (500 billion), and

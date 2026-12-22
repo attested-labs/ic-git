@@ -18,6 +18,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("set_site_domains", AUTHORITY),
     ("set_site_host", AUTHORITY),
     ("site_hosts", AUTHORITY),
+    ("site_host_cycles", AUTHORITY),
     ("check_new_repo", AUTHORITY),
     ("create_repo", AUTHORITY),
     ("has_commit", AUTHORITY),
