@@ -22,7 +22,12 @@
 //   canister sends it with a sandbox (H3b of the 2026-12-05 review), and
 //   since a policy set here replaces the page's, each one set on a host's
 //   /site/ page carries the same sandbox (SITE_SANDBOX). A pinned domain is
-//   an origin of its own already, and gets none.
+//   an origin of its own already, and gets none; nor does a site host.
+//   There the pinned policy is added beside the policy the site sends
+//   (pin), not set in its place: a browser enforces every policy a
+//   response carries, so the site's own limits on what its page reaches
+//   stand, and the pinned one still admits no script but the checked
+//   page's.
 //
 // And a third, for what the verified page talks to (docs/GOVERNANCE.md,
 // section 4): session rules scoped to the tab, installed before the page
@@ -66,10 +71,18 @@
 // that says it is an ic-git site at a host not yet known, until the
 // listener below has read its canister.
 importScripts('bls12-381.js', 'verifier.js', 'site-hosts.js');
+// Everything Chrome removes for one origin that a page there keeps and
+// reads back, or that answers for it: removed once, when the origin is
+// first covered (clearOrigin). A tab's sessionStorage is the tab's, and no
+// extension call removes it.
+const ORIGIN_DATA = { serviceWorkers: true, cacheStorage: true, cookies: true, localStorage: true, indexedDB: true, fileSystems: true };
+const clearOrigin = o => chrome.browsingData.remove({ origins: [o] }, ORIGIN_DATA);
 SiteHosts.setup({
   headers: true,
   scripts: [{ id: 'site-hosts-main', js: ['main.js'], world: 'MAIN' }, { id: 'site-hosts', js: ['content.js'] }],
-  clear: o => chrome.browsingData.remove({ origins: [o] }, { serviceWorkers: true, cacheStorage: true, cookies: true }),
+  clear: clearOrigin,
+  // The registry as verifySite reads it: both endpoints, which must agree.
+  options: () => ({ provider: twoRpcs, providerOnly: true, providerName: 'two RPCs' }),
 });
 
 const HOSTS = [Verifier.DEFAULTS.canister, Verifier.DEFAULTS.git];
@@ -173,14 +186,28 @@ function ruleIdFor(sites, key) {
   return Math.max(99, ...used) + 1;
 }
 
-// The pinned policy: on the host with the canister's sandbox, which it
-// replaces; at the site's pinned domains and at a site host, origins of
-// their own, as it is.
+// The pinned policy. On the host, with the canister's sandbox, in place
+// of the response's own policy: every site there shares the host, the
+// canister sends each page the sandbox and nothing else, and a raw host's
+// header is not certified, so what arrives is replaced by what the
+// canister would send (`set`).
+//
+// At the site's pinned domains and at a site host, origins of the site's
+// own, as it is, added beside the policy the site sends (`append`): the
+// site's header is its own (frame-ancestors, connect-src, whatever its
+// _headers file gives), and a browser enforces every policy a response
+// carries, each on its own, so nothing the pinned one refuses is let
+// through by the site's, nor the other way about. The no-script policies
+// the lower-priority rules set on the same response (rules.json, the site
+// hosts' dynamic rule) do not apply beside it: a rule may not set a header
+// a higher-priority rule has appended to (docs/EXTENSION.md,
+// "Measurements", 23). A Content-Security-Policy-Report-Only header is
+// another header, which no rule here names.
 async function pin(ruleId, host, repo, policy) {
-  const set = value => ({ type: 'modifyHeaders', responseHeaders: [{ header: 'Content-Security-Policy', operation: 'set', value }] });
-  const addRules = [{ id: ruleId, priority: PINNED_PRIORITY, action: set(isSiteHost(host) ? policy : sandboxed(policy)), condition: entryCondition(host, repo, false) }];
+  const csp = (operation, value) => ({ type: 'modifyHeaders', responseHeaders: [{ header: 'Content-Security-Policy', operation, value }] });
+  const addRules = [{ id: ruleId, priority: PINNED_PRIORITY, action: isSiteHost(host) ? csp('append', policy) : csp('set', sandboxed(policy)), condition: entryCondition(host, repo, false) }];
   if (domainsOf(host, repo).length) {
-    addRules.push({ id: DOMAIN_RULE_BASE + ruleId, priority: PINNED_PRIORITY, action: set(policy), condition: domainCondition(host, repo) });
+    addRules.push({ id: DOMAIN_RULE_BASE + ruleId, priority: PINNED_PRIORITY, action: csp('append', policy), condition: domainCondition(host, repo) });
   }
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId, DOMAIN_RULE_BASE + ruleId], addRules });
 }
@@ -244,8 +271,23 @@ const clearWorkers = domains => chrome.browsingData.remove({ origins: domains.ma
 // When each tab last had them removed, so a page that is still controlled
 // after that is stopped, not reloaded again.
 const clearedFor = new Map();
+// And once for each pinned domain, the first time a package that covers
+// it runs (storage.local keeps which): everything else its origin keeps
+// (ORIGIN_DATA), which a page that ran there before could have left for
+// the checked page to read as its own. Not again after: what the checked
+// page keeps is its user's. A package before this one removed service
+// workers and their caches only, so a domain it covered is cleared once by
+// this one.
+async function clearOnce() {
+  const { clearedDomains = [] } = await chrome.storage.local.get('clearedDomains');
+  for (const d of DOMAINS.map(d => d.domain).filter(d => !clearedDomains.includes(d))) {
+    if (await clearOrigin('https://' + d).then(() => true, () => false)) clearedDomains.push(d);
+  }
+  await chrome.storage.local.set({ clearedDomains });
+}
 async function clearAll() {
   await clearWorkers(DOMAINS.map(d => d.domain)).catch(() => {});
+  await clearOnce().catch(() => {});
   // A tab already at a pinned domain was loaded before this package ran
   // there (at install, or by a worker since removed): it loads again.
   for (const d of DOMAINS) for (const t of await chrome.tabs.query({ url: 'https://' + d.domain + '/*' }).catch(() => [])) chrome.tabs.reload(t.id).catch(() => {});
