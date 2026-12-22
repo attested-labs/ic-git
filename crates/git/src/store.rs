@@ -400,8 +400,29 @@ impl StoredObject {
     }
 }
 
+/// The stored value of `oid`, read whole: ic-stable-structures (0.7) has
+/// no read of part of a value, so learning an object's type this way
+/// costs its whole stream, up to pack::MAX_OBJECT of it. A caller that
+/// reads in a loop asks its meter between reads, and one that wants only
+/// the type keeps it from a read it has made (pack::history_in).
 pub fn get_object_stored(oid: &Oid) -> Option<StoredObject> {
-    OBJECTS.with(|o| o.borrow().get(oid)).map(stored_object)
+    let value = OBJECTS.with(|o| o.borrow().get(oid))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    LOADED.with(|l| l.set(l.get() + value.len() as u64));
+    Some(stored_object(value))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Natively (tests): the bytes of stored values read so far.
+    static LOADED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Natively (tests): the bytes of stored values `get_object_stored` has
+/// read on this thread, so a test can say what a request did not read.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn loaded_for_tests() -> u64 {
+    LOADED.with(|l| l.get())
 }
 
 /// Fetch an object as (type, content).
