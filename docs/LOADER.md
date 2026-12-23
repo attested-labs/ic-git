@@ -248,7 +248,10 @@ recorded one, checked, but markup put into it later is not held). The
 file in this repo since core 1.5.0 reads comments as the core's walk
 does (`pageLead`), and parses the text it is about to write and runs it
 only if the `<base>` and the policy are the first two elements of its
-`<head>`, as written. It is not on chain until the next record here.
+`<head>`, as written. It is on chain since the release of 2026-12-23,
+which also carries the rest of core 1.5.0: a canister is a site host
+only by the module the `ic-git#site-host` record names, and every
+policy has `form-action 'self'`.
 
 | Date | Commit | sha256 of loader/index.html | Registry tx |
 |---|---|---|---|
@@ -257,3 +260,4 @@ only if the `<base>` and the policy are the first two elements of its
 | 2026-11-16 | `64a6c75730a9586598d18a171e7f9146faf19f0f` | `87cc9796953a0db99712b5bea0c5afbff4a684db639fff07c5d50b329a740061` | [`0x887d88c196966b644785ce8d1814e963b4bb3a25ec265cdef59822f416b9ad78`](https://sepolia.etherscan.io/tx/0x887d88c196966b644785ce8d1814e963b4bb3a25ec265cdef59822f416b9ad78) (Sepolia, block 12147943) |
 | 2026-12-09 | `9eba15d8a0da6afbfcbac65217240cada276a89c` | `727c770581a4f7c01e6cb8ea594b806ddc1e8eaff4471ecc069b44e5815a51eb` | [`0x7e44a9194717daf09e806671c013646ee80e701023103d89140dd1df22e18da0`](https://sepolia.etherscan.io/tx/0x7e44a9194717daf09e806671c013646ee80e701023103d89140dd1df22e18da0) (Sepolia, block 12304140) |
 | 2026-12-20 | `ec23b91ab9f9a672027fbcf1441d88e4bc1cae0b` | `f6c10ca629e82af2dc9e309ce881a81b41b33595db3facb43270131a0d0f4ae1` | [`0x7f054a2c7ee5bb2051254178e75b620f799075284a91c708e8bd94cea4ae6042`](https://sepolia.etherscan.io/tx/0x7f054a2c7ee5bb2051254178e75b620f799075284a91c708e8bd94cea4ae6042) (Sepolia, block 12379984) |
+| 2026-12-23 | `4b8fb4c053766e0f4ad53842e589c7db2d76dafe` | `a63f53729d65dca3e9515202a78cae4f19d5beb1aebb1c67a9aa1e1cf8f79d7a` | [`0x28fa955047df234b2c99f6da5d8b61d5ee893a9b5f8a1b02a20ff091a717e000`](https://sepolia.etherscan.io/tx/0x28fa955047df234b2c99f6da5d8b61d5ee893a9b5f8a1b02a20ff091a717e000) (Sepolia, block 12394773) |
