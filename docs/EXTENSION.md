@@ -1110,6 +1110,18 @@ site to be checked"). Check E accepts and refuses the same pages as in
 0.6.0. Nothing else in the packages changed, and it asks for no new
 permission. The live suites passed, strict: Chrome 79/79, Firefox
 61/61.
+0.8.0 carries the core as package 1.5.0 (#298), after the audit of
+2026-12-21. A canister is a site host only if it runs the module the
+`ic-git#site-host` record names: 0.5.0 to 0.7.0 took any canister the
+git canister alone controls that certified a repo's name. Every pinned
+policy has `form-action 'self'`. At a site's own origins (a site host,
+a pinned domain) Chrome keeps the policy the site sent beside the pinned
+one, as Firefox did, and both remove what the origin kept from before
+it was covered, once ("What an origin kept from before"): the update signs
+the console out at `ic-git.com` once and empties what a site host's app
+kept. It asks for no new permission. The live suites passed, strict,
+against v0.3.30 and the `ic-git#site-host` record of 2026-12-22: Chrome
+79/79, Firefox 61/61.
 
 | Date | Package | Version | Commit | sha256 of SHA256SUMS | Registry tx | Chrome store id |
 |---|---|---|---|---|---|---|
