@@ -1,6 +1,6 @@
 # Privacy: ic-git verifier (browser extension)
 
-The published policy is the page https://drjesseglass.github.io/ic-git/privacy/
+The published policy is the page https://attested-labs.github.io/ic-git/privacy/
 (docs/privacy/index.html); this is the same text.
 
 The ic-git verifier extensions for Chrome and Firefox check pages served
