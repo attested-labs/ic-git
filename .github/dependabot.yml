@@ -17,6 +17,8 @@ updates:
   # The canister workspace: canisters/combined and canisters/governor share the
   # root Cargo.lock, the input to the attested module hash.
   - package-ecosystem: cargo
+    assignees:
+      - DrJesseGlass
     directory: /
     schedule:
       interval: weekly
@@ -81,6 +83,8 @@ updates:
 
   # The demo app: its own workspace and lock, outside the attested module.
   - package-ecosystem: cargo
+    assignees:
+      - DrJesseGlass
     directory: /demo/hello
     schedule:
       interval: monthly
@@ -94,6 +98,8 @@ updates:
   # The workflows' actions: the reproducible build and the module hash
   # watch run on them.
   - package-ecosystem: github-actions
+    assignees:
+      - DrJesseGlass
     directory: /
     schedule:
       interval: weekly
