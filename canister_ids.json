@@ -1,0 +1,14 @@
+{
+  "authority": {
+    "ic": "umobs-yiaaa-aaaab-agyrq-cai"
+  },
+  "git_canister": {
+    "ic": "34koz-jyaaa-aaaab-ahejq-cai"
+  },
+  "git_governor": {
+    "ic": "b53er-iyaaa-aaaab-ahg7q-cai"
+  },
+  "governor": {
+    "ic": "kdnwp-tqaaa-aaaab-ahhaa-cai"
+  }
+}

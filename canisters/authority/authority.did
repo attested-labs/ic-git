@@ -1,0 +1,668 @@
+// The authority canister (docs/CANISTER_SPLIT.md, phase 3 step 12c): the
+// people's calls for accounts, ballots, deploys and records, plus the git
+// canister's messages. Builds from canisters/authority.
+
+type HeaderField = record { text; text };
+
+type HttpRequest = record {
+  method : text;
+  url : text;
+  headers : vec HeaderField;
+  body : blob;
+};
+
+type StreamingCallbackToken = record {
+  key : text;
+  content_encoding : text;
+  index : nat;
+  sha256 : opt blob;
+};
+
+type StreamingCallbackHttpResponse = record {
+  body : blob;
+  token : opt StreamingCallbackToken;
+};
+
+type StreamingStrategy = variant {
+  Callback : record {
+    callback : func (StreamingCallbackToken) -> (StreamingCallbackHttpResponse) query;
+    token : StreamingCallbackToken;
+  };
+};
+
+type HttpResponse = record {
+  status_code : nat16;
+  headers : vec HeaderField;
+  body : blob;
+  upgrade : opt bool;
+  streaming_strategy : opt StreamingStrategy;
+};
+
+type Result = variant { Ok; Err : text };
+type ResultText = variant { Ok : text; Err : text };
+
+// tenancy (docs/TENANCY.md)
+type Account = record { balance : nat64; deposited : nat64; spent : nat64; created_ns : nat64 };
+type Role = variant { Writer; Voter };
+type Member = record { "principal" : principal; role : Role };
+type RepoInfo = record {
+  owner : opt principal;
+  members : vec Member;
+  storage_bytes : nat64;
+  delinquent : bool;
+  required_votes : nat32;
+  app_canister : opt principal;
+  exempt : bool;
+  require_signed_push : bool;
+  governed : bool;
+  pending_owner : opt principal;
+  // the rent due at the next tick; on a delinquent repo, what a deposit
+  // has to cover to clear it
+  rent_owed : nat64;
+};
+type Vote = variant { Approve; Reject; Object };
+type Ballot = record {
+  "principal" : principal;
+  approve : bool;
+  decision : Vote;
+  reason : opt text;
+  at_ns : nat64;
+  counts : bool;
+};
+type BallotTally = record { approvals : nat32; objections : nat32; required : nat32; reached : bool };
+// A change to a governed repo's policy or deploy config, decided by a vote
+// (docs/GOVERNANCE.md).
+type PolicyChange = variant {
+  RequiredVotes : record { k : nat32 };
+  AddVoter : record { "principal" : principal };
+  RemoveVoter : record { "principal" : principal };
+  Transfer : record { new_owner : principal };
+  WasmDeploy : record { target : text; source_path : text };
+  DeployMode : record { mode : text };
+  EvmDeploy : record { source_path : text; gas_limit : nat64 };
+  SiteRoot : record { root : text };
+};
+type Proposal = record {
+  change : PolicyChange;
+  ballots : vec Ballot;
+  approvals : nat32;
+  objections : nat32;
+  required : nat32;
+  reached : bool;
+};
+type Pricing = record {
+  create_repo : nat64;
+  push_base : nat64;
+  push_per_byte : nat64;
+  rent_per_byte_year : nat64;
+  evm_action : nat64;
+  ic_deploy : nat64;
+  // the git canister's floor: under it the rent timer tops it up from
+  // what tenants paid for git-side work (get_git_funding). Optional on
+  // the way in (null keeps the default), always given on the way out
+  git_canister_floor : opt nat64;
+  // the markup on a tenant's EVM gas, in basis points of what each
+  // transaction cost (docs/EVM_GAS.md); it replaces evm_gas. Optional on
+  // the way in (null keeps the default), always given on the way out
+  gas_markup_bps : opt nat32;
+  // ic-git's float, each in transactions at the measured cost per
+  // transaction (docs/EVM_GAS.md, section 5): refilled to the target,
+  // under the floor, and the margin kept over open gas holds. Optional on
+  // the way in (null keeps the default), always given on the way out
+  float_target_txs : opt nat32;
+  float_floor_txs : opt nat32;
+  float_margin_txs : opt nat32;
+  // the most push fees one owner is charged in an hour, an allowance that
+  // comes back evenly over the hour (docs/TENANCY.md, "Money"); at least
+  // the most one push can be charged. Optional on the way in (null keeps
+  // the default), always given on the way out
+  push_fees_per_hour : opt nat64;
+};
+// The git canister's funding (docs/CANISTER_SPLIT.md, phase 3 step 12d).
+type TopUp = record { at_ns : nat64; cycles : nat64; balance_before : opt nat64 };
+type TopUpFailure = record { at_ns : nat64; error : text };
+type Funding = record {
+  git_canister : opt principal;
+  pool : nat64;
+  floor : nat64;
+  sent : nat64;
+  last : opt TopUp;
+  // the last tick that could not send: the git canister did not say what
+  // it holds, or the deposit failed; the pool kept what it had
+  last_failure : opt TopUpFailure;
+  // the last tick of the site hosts' top-up that ignored something the
+  // git canister answered (a repo or a canister not on this canister's
+  // record, a repo twice) or could not top a host up
+  site_hosts_failure : opt TopUpFailure;
+};
+// What this canister has on record of a repo's site host
+// (docs/TENANCY.md, "Site hosts"): the canister it tops up; what the
+// owner has paid in for it (its creation, its top-ups) and not had back,
+// which is the most a turn-off credits; whether it was adopted from the
+// git side's list, having been made before the record was kept; when the
+// IC last showed the git canister as its one controller; its top-ups.
+type HostRecord = record {
+  canister : opt principal;
+  paid : nat64;
+  adopted : bool;
+  confirmed_ns : nat64;
+  top_up_day : nat64;
+  top_ups_that_day : nat32;
+  last_top_up_ns : nat64;
+  topped_up : nat64;
+};
+type SiteHostReturned = record { repo : text };
+type ChargeCopy = record { repo : text; seq : nat64; bytes : nat64 };
+type Stranded = record { who : principal; amount : nat64; error : text; at_ns : nat64 };
+type PendingCyclesDeposit = record {
+  id : nat64;
+  who : principal;
+  amount : nat64;
+  ledger : principal;
+  at_ns : nat64;
+  last_error : opt text;
+  uncertain : bool;
+  in_flight : bool;
+};
+type FailedCyclesDeposit = record {
+  id : nat64;
+  who : principal;
+  amount : nat64;
+  ledger : principal;
+  error : text;
+  at_ns : nat64;
+};
+type GasAccount = record {
+  ledger : principal;
+  available : nat;
+  deposited : nat;
+  withdrawn : nat;
+  created_ns : nat64;
+  "reserved" : nat;
+  spent : nat;
+  markup : nat;
+  credited : nat;
+};
+type GasDirection = variant { Deposit; Withdrawal };
+type GasHold = record {
+  id : nat64;
+  who : principal;
+  ledger : principal;
+  amount : nat;
+  markup_bps : nat32;
+  tx_hash : opt text;
+  at_ns : nat64;
+  signed : opt SignedTx;
+};
+type SignedTx = record { chain_id : nat64; from : text; nonce : nat64 };
+type GasCharge = record {
+  tx_hash : text;
+  gas_used : nat;
+  effective_gas_price : nat;
+  cost : nat;
+  markup : nat;
+  at_ns : nat64;
+};
+type GasTotals = record {
+  spent : nat;
+  markup : nat;
+  // what refilling the EOA has cost, and what of the markup's surplus has
+  // been credited back
+  refill_costs : nat;
+  credited : nat;
+};
+type RefillState = variant {
+  Pending;
+  Sent : record { tx_hash : text };
+  Done : record { tx_hash : text; fee : nat };
+  PendingReimbursement : record { tx_hash : text };
+  Reimbursed : record { tx_hash : text; reimbursed : nat };
+};
+type Refill = record {
+  withdrawal_id : nat64;
+  ledger : principal;
+  amount : nat;
+  recipient : text;
+  state : RefillState;
+  booked : bool;
+  at_ns : nat64;
+};
+type RefillReport = record {
+  at_ns : nat64;
+  updated : nat32;
+  started : opt Refill;
+  note : text;
+};
+type RefillStatus = record {
+  minter : opt principal;
+  last : opt RefillReport;
+  refills : vec Refill;
+};
+type ResultRefillStatus = variant { Ok : RefillStatus; Err : text };
+type ResultRefillReport = variant { Ok : RefillReport; Err : text };
+type BalanceRead = record {
+  chain_id : nat64;
+  address : text;
+  wei : nat;
+  max_fee : nat;
+  at_ns : nat64;
+};
+type GasFloat = record {
+  balance : opt BalanceRead;
+  measured_cost : opt nat;
+  unit_cost : nat;
+  target : nat;
+  floor : nat;
+  margin : nat;
+  held : nat;
+};
+type ResultGasFloat = variant { Ok : GasFloat; Err : text };
+type ResultGasCharge = variant { Ok : GasCharge; Err : text };
+type ResultGasCharges = variant { Ok : vec GasCharge; Err : text };
+type ResultGasTotals = variant { Ok : GasTotals; Err : text };
+type ResultGasHold = variant { Ok : GasHold; Err : text };
+type PendingGasTransfer = record {
+  id : nat64;
+  direction : GasDirection;
+  who : principal;
+  amount : nat;
+  fee : nat;
+  ledger : principal;
+  at_ns : nat64;
+  last_error : opt text;
+  uncertain : bool;
+  in_flight : bool;
+};
+type FailedGasTransfer = record {
+  id : nat64;
+  direction : GasDirection;
+  who : principal;
+  amount : nat;
+  ledger : principal;
+  error : text;
+  at_ns : nat64;
+};
+type ResultNat = variant { Ok : nat; Err : text };
+type ResultGasAccount = variant { Ok : GasAccount; Err : text };
+type PendingIcpDeposit = record {
+  id : nat64;
+  block_index : opt nat64;
+  who : principal;
+  e8s : nat64;
+  at_ns : nat64;
+  last_error : opt text;
+  ledger : principal;
+  cmc : principal;
+  uncertain : bool;
+  in_flight : bool;
+};
+type FailedIcpDeposit = record {
+  id : nat64;
+  block_index : opt nat64;
+  who : principal;
+  e8s : nat64;
+  error : text;
+  at_ns : nat64;
+  ledger : principal;
+  cmc : principal;
+};
+type ResultAccount = variant { Ok : Account; Err : text };
+type ResultMembers = variant { Ok : vec Member; Err : text };
+type ResultVote = variant { Ok : record { nat32; nat32 }; Err : text };
+type ResultBallot = variant { Ok : BallotTally; Err : text };
+type ResultPrincipal = variant { Ok : principal; Err : text };
+type ResultNat64 = variant { Ok : nat64; Err : text };
+
+type DeployMode = variant { upgrade; reinstall };
+type DeployConfig = record {
+  target : text;
+  source_path : text;
+  mode : DeployMode;
+};
+type DeployStatus = record {
+  commit : text;
+  ok : bool;
+  message : text;
+  wasm_len : nat64;
+  wasm_sha256 : text;
+};
+type ResultDeployStatus = variant { Ok : DeployStatus; Err : text };
+
+type DeployRecord = record {
+  commit : text;
+  // the canister the wasm was installed into; "" in a record written
+  // before the field was kept
+  target : text;
+  source_path : text;
+  wasm_sha256 : text;
+  wasm_len : nat64;
+  ok : bool;
+  message : text;
+  at_ns : nat64;
+};
+
+type EvmDeployConfig = record {
+  source_path : text;
+  gas_limit : nat64;
+};
+
+// The git canister's messages (ic_git_types::wire), taken from its
+// principal alone: a push to charge, a job in chunks, and what happened.
+type ChargePush = record { repo : text; bytes : nat64; read : opt nat64; payer : opt principal; refused : opt bool; job : opt nat64 };
+type StageJob = record {
+  seq : nat64;
+  repo : text;
+  commit : text;
+  total : nat64;
+  index : nat32;
+  bytes : blob;
+};
+type SubmitJob = record {
+  seq : nat64;
+  repo : text;
+  commit : text;
+  staged : nat32;
+  tail : blob;
+};
+type Event = variant {
+  Pushed : record { repo : text; branch : text; tip_before : opt text; tip : text };
+};
+type Notify = record { seq : nat64; event : Event };
+type PublishGitRecord = record { commit : text; module_sha256 : text };
+// A record this side broadcast for the git canister: the transaction's hash.
+type Published = record { tx_hash : text };
+type ResultPublished = variant { Ok : Published; Err : text };
+type EvmDeployStatus = record {
+  commit : text;
+  ok : bool;
+  message : text;
+  contract_address : text;
+  tx_hash : text;
+};
+type ResultOptPrincipal = variant { Ok : opt principal; Err : text };
+// ic-name-service hook: announce each successful install under
+// <handle>/<repo> to the named canister. Off until set.
+type NamesConfig = record {
+  canister : text;
+  handle : text;
+};
+
+type FeeFallback = record { max_fee_gwei : nat64; tip_gwei : nat64 };
+// The least tip a send offers (wei) and the most its fee cap and tip may
+// be (gwei): fees the chain reports past the ceiling are refused, not
+// signed at.
+type FeeBounds = record { tip_floor_wei : nat64; max_fee_gwei : nat64; max_tip_gwei : nat64 };
+type EvmConfig = record {
+  evm_rpc : text;
+  key_name : text;
+  chain_id : nat64;
+  rpc_urls : vec text;
+  // what a send caps its fees at when the fee-history read fails outcall
+  // consensus; none lets such a send fail (evm_set_fee_fallback)
+  fee_fallback : opt FeeFallback;
+  // what the chain's fees are held to; none is a tip floor of 1 gwei and
+  // no ceiling (evm_set_fee_bounds)
+  fee_bounds : opt FeeBounds;
+};
+type TxOutcome = record {
+  tx_hash : text;
+  nonce : nat64;
+  from : text;
+  contract_address : opt text;
+};
+type ResultTxOutcome = variant { Ok : TxOutcome; Err : text };
+// A DNS lookup's answer as the replicas compare it (dns_transform): the
+// proof of a site's domain, a TXT record at _ic-git.<domain>
+type DnsHeader = record { name : text; value : text };
+type DnsAnswer = record { status : nat; headers : vec DnsHeader; body : blob };
+type DnsTransformArgs = record { response : DnsAnswer; context : blob };
+// One of ic-git's own records whose publish has not landed
+// (registry_pending_records): kept and tried again until it does.
+type PendingRecord = record {
+  key : text;
+  commit : text;
+  module_sha256 : text;
+  failed_tries : nat32;
+  last_error : text;
+  waiting_for_lock : bool;
+  given_up : bool;
+};
+type ReceiptSummary = record {
+  status : text;
+  block_number : nat64;
+  gas_used : text;
+  effective_gas_price : text;
+  contract_address : opt text;
+};
+type ResultReceipt = variant { Ok : opt ReceiptSummary; Err : text };
+type EvmDeployRecord = record {
+  repo : text;
+  commit : text;
+  chain_id : nat64;
+  contract_address : text;
+  tx_hash : text;
+  nonce : nat64;
+  bytecode_sha256 : text;
+  bytecode_len : nat64;
+  ok : bool;
+  message : text;
+  receipt_status : text;
+  at_ns : nat64;
+};
+type SolConfig = record {
+  sol_rpc : text;
+  key_name : text;
+  cluster : text;
+  rpc_urls : vec text;
+};
+type SolTxOutcome = record {
+  signature : text;
+  from : text;
+  blockhash : text;
+  blockhash_slot : nat64;
+};
+type ResultSolTxOutcome = variant { Ok : SolTxOutcome; Err : text };
+type SolSigStatus = record {
+  level : text;
+  slot : nat64;
+  ok : bool;
+};
+type ResultSolSigStatus = variant { Ok : opt SolSigStatus; Err : text };
+
+// ICRC-21 consent messages: what a wallet shows its user before signing a
+// call to this canister. Field and variant names are the standard's.
+type icrc21_consent_message_metadata = record { language : text; utc_offset_minutes : opt int16 };
+type icrc21_device_spec = variant {
+  GenericDisplay;
+  LineDisplay : record { characters_per_line : nat16; lines_per_page : nat16 };
+};
+type icrc21_consent_message_spec = record { metadata : icrc21_consent_message_metadata; device_spec : opt icrc21_device_spec };
+type icrc21_consent_message_request = record { method : text; arg : blob; user_preferences : icrc21_consent_message_spec };
+type icrc21_consent_message = variant {
+  GenericDisplayMessage : text;
+  LineDisplayMessage : record { pages : vec record { lines : vec text } };
+};
+type icrc21_consent_info = record { consent_message : icrc21_consent_message; metadata : icrc21_consent_message_metadata };
+type icrc21_error_info = record { description : text };
+type icrc21_error = variant {
+  UnsupportedCanisterCall : icrc21_error_info;
+  ConsentMessageUnavailable : icrc21_error_info;
+  InsufficientPayment : icrc21_error_info;
+  GenericError : record { error_code : nat; description : text };
+};
+type icrc21_consent_message_response = variant { Ok : icrc21_consent_info; Err : icrc21_error };
+type icrc10_standard = record { name : text; url : text };
+service : {
+  // wallet standards (ICRC-10, ICRC-21): a signer asks for a readable
+  // description of a call before signing it; unlisted methods are refused
+  icrc10_supported_standards : () -> (vec icrc10_standard) query;
+  icrc21_canister_call_consent_message : (icrc21_consent_message_request) -> (icrc21_consent_message_response);
+
+  // HTTP: the authority's half of /api, and the Atom feeds (/feed,
+  // /feed/<repo>); the git canister serves the rest
+  http_request : (HttpRequest) -> (HttpResponse) query;
+
+  // the git canister (docs/CANISTER_SPLIT.md, phase 3 step 12c): named
+  // once by an operator, after a check that a governor alone controls it
+  set_git_canister : (principal) -> (Result);
+  get_git_canister : () -> (opt principal) query;
+  // what this canister holds in cycles (public: its controller is a
+  // governor, and the watch reads it against a floor)
+  cycle_balance : () -> (nat64) query;
+  // the repos with a mirror it has not yet taken (step 16.4)
+  get_mirrors_pending : () -> (vec text) query;
+  // its messages, from its principal alone
+  charge_push : (ChargePush) -> (Result);
+  stage_job : (StageJob) -> (Result);
+  submit_job : (SubmitJob) -> (Result);
+  notify : (Notify) -> ();
+  // its own record, ic-git#git, which its governor asks it to publish and
+  // it asks of this side; published only if the IC holds that module for it
+  publish_git_record : (PublishGitRecord) -> (ResultPublished);
+  // the record of the site host module it carries, ic-git#site-host,
+  // which it asks for after its own
+  publish_site_host_record : (PublishGitRecord) -> (ResultPublished);
+  // cycles a site host of the repo held, with the call: the owner is
+  // credited what arrives, up to what the record says they paid in
+  site_host_returned : (SiteHostReturned) -> (nat64);
+  // the repo's owner pays for the bytes about to be sent to its site host
+  charge_copy : (ChargeCopy) -> (Result);
+  // its cycles: the rent timer funds it from what tenants paid for
+  // git-side work, above the floor in Pricing; operators may send more
+  get_git_funding : () -> (Funding) query;
+  top_up_git_canister : (nat64) -> (Result);
+
+  // repos: created here, charged to the caller's account
+  create_repo : (text) -> (Result);
+  set_require_signed_push : (text, bool) -> (Result);
+
+  // tenancy: accounts, ownership, membership, votes (docs/TENANCY.md)
+  deposit : () -> (ResultAccount);
+  deposit_for : (principal) -> (ResultAccount);
+  deposit_from_cycles_ledger : (nat64) -> (ResultNat64);
+  finish_cycles_deposit : (nat64) -> (ResultNat64);
+  cycles_resolve_failed : (nat64, bool) -> (ResultNat64);
+  pending_cycles_deposits : () -> (vec PendingCyclesDeposit) query;
+  failed_cycles_deposits : () -> (vec FailedCyclesDeposit) query;
+  deposit_from_icp : (nat64) -> (ResultNat64);
+  finish_icp_deposit : (nat64) -> (ResultNat64);
+  deposit_gas : (nat) -> (ResultNat);
+  withdraw_gas : (nat) -> (ResultNat);
+  finish_gas_transfer : (nat64) -> (ResultNat);
+  get_gas_ledger : () -> (ResultPrincipal) query;
+  get_gas_account : (principal) -> (ResultGasAccount) query;
+  get_gas_charges : (principal) -> (ResultGasCharges) query;
+  gas_holds : () -> (vec GasHold) query;
+  get_gas_totals : () -> (ResultGasTotals) query;
+  get_gas_float : () -> (ResultGasFloat) query;
+  get_gas_refills : () -> (ResultRefillStatus) query;
+  gas_refill_now : () -> (ResultRefillReport);
+  gas_credit_surplus : () -> (ResultNat);
+  gas_float_refresh : () -> (ResultGasFloat);
+  gas_release_hold : (nat64) -> (ResultGasHold);
+  gas_settle_hold : (nat64, nat, nat) -> (ResultGasCharge);
+  gas_resolve_failed : (nat64, bool) -> (ResultGasAccount);
+  pending_gas_transfers : () -> (vec PendingGasTransfer) query;
+  failed_gas_transfers : () -> (vec FailedGasTransfer) query;
+  pending_icp_deposits : () -> (vec PendingIcpDeposit) query;
+  failed_icp_deposits : () -> (vec FailedIcpDeposit) query;
+  get_account : (principal) -> (Account) query;
+  my_repos : (principal) -> (vec text) query;
+  get_repo_info : (text) -> (opt RepoInfo) query;
+  add_member : (text, principal, text) -> (ResultMembers);
+  remove_member : (text, principal) -> (ResultMembers);
+  transfer_repo : (text, principal) -> (Result);
+  accept_transfer : (text) -> (Result);
+  cancel_transfer : (text) -> (Result);
+  set_required_votes : (text, nat32) -> (Result);
+  vote : (text, text, bool) -> (ResultVote);
+  cast_ballot : (text, text, Vote, opt text) -> (ResultBallot);
+  get_votes : (text, text) -> (vec Ballot) query;
+  get_pricing : () -> (Pricing) query;
+  set_pricing : (Pricing) -> (Result);
+  charge_rent_now : () -> (nat32, nat64);
+  set_cycles_ledger : (principal) -> (Result);
+  set_gas_ledger : (opt principal) -> (Result);
+  set_icp_ledgers : (principal, principal) -> (Result);
+  stranded_deposits : () -> (vec Stranded) query;
+  create_app_canister : (text, nat64) -> (ResultPrincipal);
+  top_up_app_canister : (text, nat64) -> (Result);
+  // governance (docs/GOVERNANCE.md): one-way; then policy changes are votes
+  govern_app_canister : (text) -> (ResultPrincipal);
+  propose_policy_change : (text, PolicyChange, Vote, opt text) -> (ResultBallot);
+  get_policy_proposals : (text) -> (vec Proposal) query;
+
+  // admin allowlist (callable by controllers or authorized principals)
+  authorize : (principal) -> (Result);
+  deauthorize : (principal) -> (Result);
+  list_authorized : () -> (vec principal) query;
+
+  // deploy-on-push (m4)
+  set_wasm_deploy : (text, text, text) -> (Result);
+  set_deploy_mode : (text, text) -> (Result);
+  deploy_now : (text) -> (ResultDeployStatus);
+  get_deploy_config : (text) -> (opt DeployConfig) query;
+  get_deploy_status : (text) -> (opt DeployStatus) query;
+  get_deploy_history : (text) -> (vec DeployRecord) query;
+  deploy_queue_len : () -> (nat64) query;
+
+  // E2: push-to-EVM deploy config per repo
+  set_evm_deploy : (text, text, nat64) -> (Result);
+  get_evm_deploy_config : (text) -> (opt EvmDeployConfig) query;
+  get_evm_deploy_status : (text) -> (opt EvmDeployStatus) query;
+
+  // F0: verifiable frontend serving (GET /site/<repo>/<path> on the git
+  // canister, which keeps the config this sends it)
+  set_site : (text, text) -> (Result);
+  // a name the list adds needs its DNS proof; one a site of another
+  // account holds, or under a domain one holds, is refused whatever the
+  // proof (docs/TENANCY.md, "Whose a held domain is")
+  set_site_domains : (text, vec text) -> (Result);
+  // a site host (docs/LARGE_SITES.md, section 1): on, the owner pays its
+  // creation and first cycles, and the answer names it; off, its cycles
+  // come back to the owner's balance
+  set_site_host : (text, bool) -> (ResultOptPrincipal);
+  get_site_host_record : (text) -> (opt HostRecord) query;
+  // what the replicas compare of a DNS lookup's answer, the proof that a
+  // repo may hold a domain (docs/TENANCY.md, "Custom domains")
+  dns_transform : (DnsTransformArgs) -> (DnsAnswer) query;
+
+  // Track A: EVM deployment (E0 signing spine, E1 CREATE)
+  evm_set_config : (text, text, nat64, vec text) -> (Result);
+  evm_get_config : () -> (opt EvmConfig) query;
+  evm_set_fee_fallback : (opt FeeFallback) -> (Result);
+  evm_set_fee_bounds : (opt FeeBounds) -> (Result);
+  names_set_config : (text, text) -> (Result);
+  names_clear_config : () -> ();
+  names_get_config : () -> (opt NamesConfig) query;
+  // activity feeds (docs/GOVERNANCE.md, section 6): GET /feed/<repo> and
+  // GET /feed are Atom; the governor is mirrored into /feed on a timer
+  feed_set_governor : (opt principal) -> (Result);
+  feed_governor : () -> (opt principal) query;
+  feed_poll_governor : () -> (ResultNat64);
+  evm_address : () -> (ResultText);
+  evm_send : (text, text) -> (ResultTxOutcome);
+  evm_deploy : (text, nat64) -> (ResultTxOutcome);
+  evm_receipt : (text) -> (ResultReceipt);
+  evm_deploy_history : (opt text) -> (vec EvmDeployRecord) query;
+  evm_next_nonce : () -> (opt nat64) query;
+  evm_reset_nonce : () -> ();
+
+  // ProvenanceRegistry: canister-attested repo -> (commit, bundleHash) on-chain
+  evm_set_registry : (text) -> (Result);
+  evm_get_registry : () -> (opt text) query;
+  evm_registry_publish : (text) -> (ResultTxOutcome);
+  evm_registry_publish_site : (text) -> (ResultTxOutcome);
+  // ic-git#canister (commit, module sha256), by a controller: the governor
+  // after an upgrade (docs/GOVERNANCE.md, section 5)
+  registry_publish_canister : (text, text) -> (ResultTxOutcome);
+  registry_pending_records : () -> (vec PendingRecord) query;
+
+  // Track S: Solana signing spine (S0)
+  sol_set_config : (text, text, text, vec text) -> (Result);
+  sol_get_config : () -> (opt SolConfig) query;
+  sol_address : () -> (ResultText);
+  sol_balance : () -> (ResultNat64);
+  sol_send : (text, nat64) -> (ResultSolTxOutcome);
+  sol_signature_status : (text) -> (ResultSolSigStatus);
+}

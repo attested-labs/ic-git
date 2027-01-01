@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "canisters": {
+    "authority": {
+      "type": "rust",
+      "package": "authority_canister",
+      "candid": "canisters/authority/authority.did"
+    },
+    "git_canister": {
+      "type": "rust",
+      "package": "git_canister",
+      "candid": "canisters/git/git.did"
+    },
+    "site_host": {
+      "type": "custom",
+      "build": "tools/build-site-host.sh",
+      "wasm": "target/site-host/site_host.wasm.gz",
+      "candid": "canisters/site/site.did"
+    },
+    "governor": {
+      "type": "custom",
+      "build": "cargo build --target wasm32-unknown-unknown --release -p governor_canister",
+      "wasm": "target/wasm32-unknown-unknown/release/governor_canister.wasm",
+      "candid": "canisters/governor/governor.did"
+    },
+    "git_governor": {
+      "type": "custom",
+      "build": [],
+      "wasm": "target/wasm32-unknown-unknown/release/governor_canister.wasm",
+      "candid": "canisters/governor/governor.did"
+    },
+    "www": {
+      "type": "assets",
+      "source": [
+        "site"
+      ]
+    }
+  },
+  "defaults": {
+    "build": {
+      "packtool": ""
+    }
+  },
+  "output_env_file": ".env"
+}

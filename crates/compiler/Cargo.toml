@@ -1,0 +1,48 @@
+[package]
+name = "ic-git-compiler"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "Builds .wat and .lang sources to wasm for ungoverned repos (docs/CANISTER_SPLIT.md, section 3). Pure: bytes in, wasm out."
+
+[features]
+# The interpreter (interp.rs, wasmi) is the build spike's bench and nothing
+# on the deploy path: only the authority's `bench` build asks for it. Off,
+# wasmi and the wasmparser it pins are not in the graph.
+bench = ["dep:wasmi"]
+
+[dependencies]
+# Keep candid pinned to the version ic-dev-kit-rs uses (see canisters/authority).
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+hex = { version = "0.4", features = ["serde"] }
+
+# Track B, rung R0 (see ROADMAP.md): on-chain WAT -> wasm assembler plus a
+# validation pass. Both pure Rust, no filesystem/threads, target
+# wasm32-unknown-unknown.
+#
+# wat, wasmparser and wasm-encoder are one upstream release (wasm-tools) and
+# move together: wat brings its own wasm-encoder through wast, so a bump of
+# one alone puts two wasm-encoders in the module, which deny.toml refuses.
+# Dependabot sends them as one pull request (the wasm-tools group).
+wat = "1"
+wasmparser = "0.264"
+# Track B, rung R1: emit wasm directly from our own compiler (no LLVM).
+wasm-encoder = "0.264"
+# Track B, rung R6: interpret a wasm32-wasip1 module (eventually rustc.wasm)
+# held as data in stable memory. Pure Rust, builds to wasm32-unknown-unknown.
+# Not 2.0: its instruction encoder (wasmi_ir::Op::encode) compiles into one
+# function of complexity ~1.55M under this profile, past the IC's 1M limit
+# (IC0505, "function complexity too high"), so the replica refuses to
+# install the module at all. Checked 2026-11-13; CI does not install, so
+# only the local e2e catches it. Bump again only after an install succeeds.
+# Until 2026-12 it was linked into every build; now only with `bench`.
+wasmi = { version = "1", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+# The tests run what lang.rs compiles, and interp.rs has its own: with or
+# without `bench`.
+wasmi = "1"

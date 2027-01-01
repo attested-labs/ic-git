@@ -1,0 +1,26 @@
+[package]
+name = "ic-evm-signer"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "An EVM signer for an Internet Computer canister: threshold-ECDSA signing of EIP-1559 transactions, the nonce kept across sends, fee and balance reads and broadcasts through the EVM RPC canister, receipts that settle what a payer's gas balance held, and the signing account's float."
+
+[dependencies]
+# Keep these pinned to the versions ic-dev-kit-rs uses (see canisters/authority).
+ic-dev-kit-rs = "0.5.0"
+ic-cdk-timers = "1"
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+sha2 = "0.10"
+hex = { version = "0.4", features = ["serde"] }
+# sha3 for keccak256; k256 (pure Rust, no getrandom without the rand feature)
+# to decompress the SEC1 pubkey into an EOA and to find the recovery id by
+# trial recovery. Both build cleanly to wasm32-unknown-unknown.
+sha3 = "0.10"
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "alloc"] }
+# The gas balances a tenant's transaction is held against (GasPayer), and
+# the key-value store and clock the signer keeps its state in (Host).
+ic-custody = { path = "../custody" }

@@ -1,0 +1,71 @@
+# The cycles watch (tools/check-cycles.mjs): every hour, the cycles of the
+# two canisters and their two governors that verified.json names, held to a
+# floor, to an hourly rate of fall, and to a runway of days. It fails, which
+# emails the repository owner, on any of them. module-hash-watch.yml holds
+# the same balances to the floor every six hours, but a governor can be made
+# to pay for reads sent as updates and lose what it holds within the hour
+# (docs/GOVERNOR.md, "Its cycles"); and that job is red for as long as an
+# upgrade waits for its record, which would hide a cycles failure in it.
+#
+# The balances read are kept between runs in the Actions cache: each run
+# restores the newest history, appends its reading, and saves it under its
+# own key, failing or not. A history missing (evicted, or the first run)
+# only means one run without the rate checks.
+#
+# Caveat: GitHub disables scheduled workflows on repositories with no commit
+# activity for 60 days. Re-enable it from the Actions tab if that happens.
+name: cycles-watch
+
+on:
+  schedule:
+    - cron: '47 * * * *'
+  workflow_dispatch:
+
+# The cache is reached with the runner's own token, not this one.
+permissions:
+  contents: read
+
+concurrency:
+  group: cycles-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install dfx
+        run: |
+          DFX_VERSION=0.31.0 DFXVM_INIT_YES=true sh -ci "$(curl -fsSL https://internetcomputer.org/install.sh)"
+          echo "$HOME/.local/share/dfx/bin" >> "$GITHUB_PATH"
+
+      - name: Restore the balances read before
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cycles-history.json
+          key: cycles-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: cycles-history-
+
+      - name: Read and judge the balances
+        run: |
+          # The pipe must fail when the check fails (see module-hash-watch.yml).
+          set -o pipefail
+          node tools/check-cycles.mjs --history .cycles-history.json 2>&1 | tee "$RUNNER_TEMP/check.log"
+        env:
+          DFX_IDENTITY: anonymous
+
+      - name: Keep the balances for the next run
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cycles-history.json
+          key: cycles-history-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Summary
+        if: always()
+        run: |
+          { echo '## Cycles watch'; echo; echo '```'; cat "$RUNNER_TEMP/check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

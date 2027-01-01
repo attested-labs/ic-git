@@ -1,0 +1,48 @@
+[package]
+name = "authority_canister"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "ic-git's authority canister (docs/CANISTER_SPLIT.md, phase 3 step 12c): the build for umobs after the cut. Reaches the git canister by messages."
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+# The build spike's bench (src/bench.rs): the compile, link, measure and
+# job calls, the compile fleet, and the wasm interpreter (wasmi). Off by
+# default, so a release (Dockerfile.build, dfx build) has none of it, nor
+# the module tools/e2e-local.sh installs. The candid of its methods is
+# bench.did, apart from authority.did.
+bench = ["dep:ic-git-compiler", "ic-git-compiler/bench", "ic-git-authority/bench", "dep:serde_json"]
+
+[dependencies]
+# From crates.io since 0.4.0 (was a git tag). 0.x: minor bumps are breaking.
+ic-dev-kit-rs = { version = "0.5.0", features = ["storage"] }
+
+# Keep these pinned to the versions ic-dev-kit-rs uses.
+ic-cdk = "0.20"
+ic-cdk-timers = "1"
+candid = "0.10"
+
+serde = { version = "1", features = ["derive"] }
+# The bench's module objects travel as JSON.
+serde_json = { version = "1", optional = true }
+
+# The workspace crates of docs/CANISTER_SPLIT.md: the authority, and what
+# both sides share. Never the git side.
+ic-git-authority = { path = "../../crates/authority" }
+ic-git-common = { path = "../../crates/common" }
+# The bench calls the compiler itself; the deploy path reaches it through
+# the authority crate.
+ic-git-compiler = { path = "../../crates/compiler", optional = true }
+ic-git-types = { path = "../../crates/types" }
+
+[dev-dependencies]
+# tests/candid_vectors.rs prints its encodings in hex.
+hex = "0.4"
+# The service the Rust exports is checked against the committed .did
+# (the_did_is_the_service). Tests only: nothing of it is in the module.
+# It asks for the candid the lock already names (0.10.42).
+candid_parser = "0.4.4"

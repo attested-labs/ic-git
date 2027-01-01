@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/attested-labs/ic-git/security/advisories/new
+    about: Report it privately. Only the maintainer sees the draft advisory (SECURITY.md).

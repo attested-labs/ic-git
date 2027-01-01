@@ -1,0 +1,36 @@
+[package]
+name = "site_canister"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "A site host: one ic-git site at an origin of its own, copied there by the git canister, its only controller (docs/LARGE_SITES.md, section 1)."
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# What a site answers and how it is certified, shared with the git canister.
+ic-git-serve = { path = "../../crates/serve" }
+ic-dev-kit-rs = "0.5.0"
+
+# Keep these at the versions the git canister uses.
+ic-cdk = "0.20"
+ic-cdk-timers = "1"
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+hex = "0.4"
+ic-stable-structures = "0.7"
+ic-http-certification = "4.0.1"
+ic-certification = "4.0.1"
+sha2 = "0.10"
+# A blob's id is checked as git checks it, refusing a detected collision.
+sha1-checked = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+# The service the Rust exports is checked against the committed .did
+# (the_did_is_the_service). Tests only: nothing of it is in the module.
+# It asks for the candid the lock already names (0.10.42).
+candid_parser = "0.4.4"

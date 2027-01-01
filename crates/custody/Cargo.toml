@@ -1,0 +1,15 @@
+[package]
+name = "ic-custody"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "Custody of ledger funds for an Internet Computer canister: the ICRC-1/ICRC-2, cycles ledger and CMC interfaces, what a ledger's reply says moved, a durable journal that replays a transfer whose outcome is unknown without ever moving it twice, and gas balances held for principals with the holds their transactions take."
+
+[dependencies]
+# Keep candid pinned to the version ic-dev-kit-rs uses (see canisters/authority).
+# No ic-cdk: the crate decides and records, and the canister makes the calls,
+# so everything here runs and is tested off-chain.
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

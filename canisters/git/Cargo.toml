@@ -1,0 +1,44 @@
+[package]
+name = "git_canister"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "ic-git's git canister (docs/CANISTER_SPLIT.md, phase 3 step 12c): the build for the new canister. Reaches the authority by messages."
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# From crates.io since 0.4.0 (was a git tag). 0.x: minor bumps are breaking.
+ic-dev-kit-rs = { version = "0.5.0", features = ["storage"] }
+
+# Keep these pinned to the versions ic-dev-kit-rs uses.
+ic-cdk = "0.20"
+ic-cdk-timers = "1"
+candid = "0.10"
+
+serde = { version = "1", features = ["derive"] }
+hex = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+
+# The workspace crates of docs/CANISTER_SPLIT.md: the git side, and what
+# both sides share. Never the authority.
+ic-git-common = { path = "../../crates/common" }
+ic-git-git = { path = "../../crates/git" }
+ic-git-types = { path = "../../crates/types" }
+
+[dev-dependencies]
+# The workspace crates' test hooks (a settable clock, timer stubs), and
+# the authority itself, which the both-sides tests install in place of
+# the canister this one calls (src/both_sides.rs). Tests only: the built
+# canister never links the authority.
+ic-git-authority = { path = "../../crates/authority", features = ["testing"] }
+ic-git-common = { path = "../../crates/common", features = ["testing"] }
+ic-git-git = { path = "../../crates/git", features = ["testing"] }
+futures = "0.3"
+serde_json = "1"
+# The service the Rust exports is checked against the committed .did
+# (the_did_is_the_service). Tests only: nothing of it is in the module.
+# It asks for the candid the lock already names (0.10.42).
+candid_parser = "0.4.4"

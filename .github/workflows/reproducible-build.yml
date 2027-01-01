@@ -1,0 +1,130 @@
+# Independent rebuilder (REPRODUCIBLE_BUILD.md, "K-of-N"): a second observer of
+# the module hash that shares no machine with the deployer. It runs the same
+# pinned container recipe (Dockerfile.build via tools/reproducible-build.sh) on
+# a native linux/amd64 runner and publishes the resulting sha256 plus the wasm
+# it came from, so a reader can compare it against the hash recorded in
+# verified.json and against the hash the IC reports for the canister.
+#
+# This is the "pinned container" lineage: it verifies source and recipe, not
+# the toolchain. The diverse-toolchain arm (a rebuild through an independent
+# rustc lineage) is a separate, deliberately different job -- see the
+# "Trusting trust" section of REPRODUCIBLE_BUILD.md.
+#
+# Triggers:
+#   - a pushed tag (v*): builds that tag and prints its hash. It does NOT
+#     compare against the chain, because a tag is normally built BEFORE it is
+#     deployed; the continuous comparison lives in module-hash-watch.yml.
+#   - manual dispatch: builds any ref, optionally with --check against the
+#     live canister (use this after a deploy to get an independent MATCH).
+name: reproducible-build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit or tag to build (default: the ref the workflow runs from)'
+        required: false
+        default: ''
+      check:
+        description: 'Also compare the built hash against the live canister (--check)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          # The script builds a `git archive` of HEAD and refuses a dirty tree;
+          # a shallow clone of the exact ref is all it needs.
+          fetch-depth: 1
+
+      # dfx is only needed for --check (reading the on-chain hash). The build
+      # itself runs entirely inside the container, with dfx pinned there.
+      - name: Install dfx (for --check)
+        if: ${{ inputs.check }}
+        run: |
+          DFX_VERSION=0.31.0 DFXVM_INIT_YES=true sh -ci "$(curl -fsSL https://internetcomputer.org/install.sh)"
+          echo "$HOME/.local/share/dfx/bin" >> "$GITHUB_PATH"
+
+      - name: Reproducible build
+        id: build
+        run: |
+          set -o pipefail
+          args=(--docker)
+          if [ "${{ inputs.check }}" = "true" ]; then args+=(--check); fi
+          # Log outside the checkout: an untracked file in the tree would trip
+          # the script's clean-tree refusal (and rightly so).
+          tools/reproducible-build.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # Name outputs after the commit that was BUILT (inputs.ref), not the
+          # commit the workflow file came from (github.sha).
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          # dfx refuses an insecurely stored identity on mainnet; anonymous is
+          # all a read needs.
+          DFX_IDENTITY: anonymous
+
+      - name: Extract the built wasm
+        run: |
+          id=$(docker create ic-git-build)
+          # The authority's module; a release before 2026-12 also built
+          # both sides as combined_canister.wasm, and one before the
+          # canister split (step 12) built git_canister.wasm alone.
+          name=authority_canister
+          docker cp "$id:/build/$name.wasm.sha256" "$RUNNER_TEMP/$name.wasm.sha256" 2>/dev/null \
+            || { name=combined_canister; docker cp "$id:/build/$name.wasm.sha256" "$RUNNER_TEMP/$name.wasm.sha256" 2>/dev/null; } \
+            || { name=git_canister; docker cp "$id:/build/$name.wasm.sha256" "$RUNNER_TEMP/$name.wasm.sha256"; }
+          docker cp "$id:/build/$name.wasm" "$RUNNER_TEMP/$name.wasm"
+          docker cp "$id:/build/$name.wasm.gz" "$RUNNER_TEMP/$name.wasm.gz" 2>/dev/null || true
+          # Releases before the governor have none; the check below then
+          # covers ic-git alone. Releases before the canister split's
+          # step 12d have no authority or git canister module either.
+          for f in governor.wasm governor.wasm.gz governor.wasm.sha256 \
+                   combined_canister.wasm combined_canister.wasm.gz combined_canister.wasm.sha256 \
+                   authority_canister.wasm authority_canister.wasm.gz authority_canister.wasm.sha256 \
+                   git_canister.wasm git_canister.wasm.gz git_canister.wasm.sha256 \
+                   site_host.wasm site_host.wasm.gz site_host.wasm.sha256; do
+            docker cp "$id:/build/$f" "$RUNNER_TEMP/$f" 2>/dev/null || true
+          done
+          docker rm "$id" >/dev/null
+          (cd "$RUNNER_TEMP" && sha256sum -c $name.wasm.sha256)
+          for s in governor combined_canister authority_canister git_canister site_host; do
+            if [ -f "$RUNNER_TEMP/$s.wasm.sha256" ]; then (cd "$RUNNER_TEMP" && sha256sum -c $s.wasm.sha256); fi
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '## Reproducible build'
+            echo
+            echo '```'
+            grep -E '^(source commit|built module sha256|raw wasm sha256|artifact|base image digest|governor|authority|git (raw sha256|sha256|artifact)|site host|combined sha256|on-chain module hash|MATCH|MISMATCH)' "$RUNNER_TEMP/build.log" || tail -20 "$RUNNER_TEMP/build.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ic-git-${{ steps.build.outputs.commit }}
+          path: |
+            ${{ runner.temp }}/*_canister.wasm
+            ${{ runner.temp }}/*_canister.wasm.gz
+            ${{ runner.temp }}/*_canister.wasm.sha256
+            ${{ runner.temp }}/governor.wasm
+            ${{ runner.temp }}/governor.wasm.gz
+            ${{ runner.temp }}/governor.wasm.sha256
+            ${{ runner.temp }}/site_host.wasm
+            ${{ runner.temp }}/site_host.wasm.gz
+            ${{ runner.temp }}/site_host.wasm.sha256
+            ${{ runner.temp }}/build.log
+          if-no-files-found: error
+          retention-days: 90

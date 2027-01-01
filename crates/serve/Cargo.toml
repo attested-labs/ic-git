@@ -1,0 +1,21 @@
+[package]
+name = "ic-git-serve"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "How an ic-git site is answered and certified, wherever it is served from: the git canister's /site/ and a site host (docs/LARGE_SITES.md, section 1)."
+
+[dependencies]
+# Keep these at the versions the git canister uses.
+ic-dev-kit-rs = "0.5.0"
+ic-http-certification = "4.0.1"
+ic-certification = "4.0.1"
+sha2 = "0.10"
+# The site host's interface, which the git canister calls (`host`).
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+hex = "0.4"
+# Percent-decoding, as ic-http-certification reads a request's path.
+urlencoding = "2.1"

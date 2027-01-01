@@ -1,0 +1,52 @@
+[package]
+name = "ic-git-authority"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "ic-git's authority (docs/CANISTER_SPLIT.md, phase 2 step 4): tenancy, ballots and governance, accounts and payments, names, the EVM and Solana signers, the deploy queue and provenance publishing. Reaches the git side only through ic_git_types::git_side."
+
+[features]
+# Test hooks for crates that test against this one (a settable clock and
+# controller set, timer stubs, the real git side standing in when none is
+# installed): enabled only from dev-dependencies, so they never reach a
+# wasm build.
+testing = ["dep:ic-git-git", "ic-git-git/testing", "ic-git-common/testing"]
+# The build spike's bench (canisters/authority/src/bench.rs): the compile
+# fleet (fleet.rs) and the ingress rules of the bench's methods. Off in a
+# release.
+bench = []
+
+[dependencies]
+# Keep these pinned to the versions ic-dev-kit-rs uses (see canisters/authority).
+ic-dev-kit-rs = { version = "0.5.0", features = ["storage"] }
+ic-cdk = "0.20"
+ic-cdk-timers = "1"
+candid = "0.10"
+ic-stable-structures = "0.7"
+# K-of-N approvals (docs/TENANCY.md, "Votes"): the policy, ballot and tally
+# rules shared with ic-vote. From crates.io; Cargo.lock pins the exact version
+# and the registry checksum. 0.2 added objections.
+ic-multisig = { version = "0.2", features = ["candid"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+sha2 = "0.10"
+hex = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+# Ledger custody: the ICRC, cycles ledger and CMC interfaces, what a
+# ledger reply says moved, and the journal of transfers in flight (gas.rs,
+# icp.rs). Pure: it makes no calls.
+ic-custody = { path = "../custody" }
+# The EVM signer (evm.rs): signing, the nonce, the reads and the broadcast,
+# receipts, the float. Its state is kept in META (crate::Meta).
+ic-evm-signer = { path = "../evm-signer" }
+ic-git-common = { path = "../common" }
+ic-git-compiler = { path = "../compiler" }
+ic-git-types = { path = "../types" }
+# Only with the testing feature: never a production dependency.
+ic-git-git = { path = "../git", optional = true }
+
+[dev-dependencies]
+ic-git-common = { path = "../common", features = ["testing"] }
+ic-git-git = { path = "../git", features = ["testing"] }

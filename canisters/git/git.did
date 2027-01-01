@@ -1,0 +1,322 @@
+// The git canister (docs/CANISTER_SPLIT.md, phase 3 step 12c): the
+// people's calls for repos, tokens, sites and pull requests, plus the
+// authority's messages. Builds from canisters/git; installed with the authority's
+// principal, which alone may send them.
+
+type HeaderField = record { text; text };
+
+type HttpRequest = record {
+  method : text;
+  url : text;
+  headers : vec HeaderField;
+  body : blob;
+};
+
+type StreamingCallbackToken = record {
+  key : text;
+  content_encoding : text;
+  index : nat;
+  sha256 : opt blob;
+};
+
+type StreamingCallbackHttpResponse = record {
+  body : blob;
+  token : opt StreamingCallbackToken;
+};
+
+type StreamingStrategy = variant {
+  Callback : record {
+    callback : func (StreamingCallbackToken) -> (StreamingCallbackHttpResponse) query;
+    token : StreamingCallbackToken;
+  };
+};
+
+type HttpResponse = record {
+  status_code : nat16;
+  headers : vec HeaderField;
+  body : blob;
+  upgrade : opt bool;
+  streaming_strategy : opt StreamingStrategy;
+};
+
+type Result = variant { Ok; Err : text };
+type ResultText = variant { Ok : text; Err : text };
+type ResultBlob = variant { Ok : blob; Err : text };
+type PushTokenInfo = record {
+  id : text;
+  repo : text;
+  minted_by : opt principal;
+  created_ns : opt nat64;
+  expires_ns : nat64;
+  key : opt text;
+};
+// Pull requests (docs/TENANCY.md, "Pull requests"): a stored request to
+// merge the branch `head` into the branch `base` of the same repo. A
+// writer merges and pushes; that push marks the request Merged.
+type PullState = variant {
+  Open;
+  // The base's tip at the push that showed the merge, and the head's tip
+  // it holds.
+  Merged : record { commit : text; head : text; at_ns : nat64 };
+  Closed : record { by : principal; head : text; at_ns : nat64 };
+};
+type Pull = record {
+  id : nat64;
+  head : text;
+  base : text;
+  title : text;
+  description : text;
+  author : principal;
+  opened_ns : nat64;
+  head_at_open : text;
+  state : PullState;
+};
+// A request with where its branches are now. head_seen is the head's tip
+// as last seen (what an open request's ballots are on); head_in_base is
+// whether the base holds it already, null where not asked or not found
+// within the walk's bound.
+type PullView = record {
+  pull : Pull;
+  head_tip : opt text;
+  base_tip : opt text;
+  head_seen : text;
+  head_in_base : opt bool;
+};
+type PullPage = record { pulls : vec PullView; next : opt nat64; total : nat64 };
+type ResultPull = variant { Ok : nat64; Err : text };
+type SiteConfig = record { root : text; domains : vec text };
+type DomainSite = record { repo : opt text; under : opt record { domain : text; repo : text }; below : opt vec record { domain : text; repo : text } };
+// A site host (docs/LARGE_SITES.md, section 1): a canister of one site,
+// which this canister created and alone controls.
+type SiteHost = record {
+  canister : principal;
+  module : text;
+  commit : opt text;
+  manifest : opt text;
+  error : opt text;
+  sent_blobs : nat64;
+  sent_bytes : nat64;
+  instructions : nat64;
+  domains : opt vec text;
+};
+type SetSiteHost = record { repo : text; on : bool; cycles : nat64 };
+type SiteHostChange = record { canister : opt principal; spent : nat64; returned : nat64 };
+type ResultSiteHostChange = variant { Ok : SiteHostChange; Err : text };
+type SiteHosts = record {};
+// cycles: as canister_status tells the controller; null if not read
+type SiteHostOf = record { repo : text; canister : principal; cycles : opt nat };
+type SiteHostCycles = record { repos : vec text };
+
+// The move to the git canister (docs/CANISTER_SPLIT.md, step 13): every
+// git-side record, in a fixed order, a page at a time, and the digest
+// each side computes over its copy.
+type Kind = variant { Repos; Refs; Objects; Tokens; Labels; Sites };
+// With offset: the next slice of the record at after, from that byte of
+// its value. An object too large for a page crosses in slices, a page
+// each (part: where the slice starts, and the value's whole length).
+type Cursor = record { kind : Kind; after : opt blob; offset : opt nat64 };
+type Part = record { offset : nat64; total : nat64 };
+type Record = record { kind : Kind; key : blob; value : blob; part : opt Part };
+type Page = record { records : vec Record; next : opt Cursor };
+type ResultPage = variant { Ok : Page; Err : text };
+type Restreamed = record {
+  checked : nat64;
+  restreamed : vec text;
+  unreadable : vec text;
+  too_large : vec text;
+  next : opt text;
+};
+type ResultRestreamed = variant { Ok : Restreamed; Err : text };
+type Unformed = record {
+  checked : nat64;
+  trees : nat64;
+  unformed : vec text;
+  next : opt text;
+};
+type ResultUnformed = variant { Ok : Unformed; Err : text };
+type Digest = record { done : bool; records : nat64; bytes : nat64; sha256 : opt text };
+type ResultDigest = variant { Ok : Digest; Err : text };
+type ImportStatus = record {
+  source : principal;
+  running : bool;
+  pages : nat64;
+  records : nat64;
+  bytes : nat64;
+  copied : bool;
+  error : opt text;
+  digest : opt Digest;
+};
+
+// The authority's messages (ic_git_types::wire), taken from its principal
+// alone: the mirrors of what it decides about a repo, the site config, and
+// the asks it makes from its update calls.
+type DeployMode = variant { upgrade; reinstall };
+type DeployConfig = record {
+  target : text;
+  source_path : text;
+  mode : DeployMode;
+};
+type EvmDeployConfig = record {
+  source_path : text;
+  gas_limit : nat64;
+};
+type DeployConfigs = record { wasm : opt DeployConfig; evm : opt EvmDeployConfig };
+type Payer = record { owner : principal; delinquent : bool };
+type PushPolicy = record { writers : vec principal; require_signed_push : bool; payer : opt Payer };
+type Cover = record { cycles : nat64; charged : nat64; push_base : nat64; push_per_byte : nat64 };
+type SetCover = record { payer : principal; seq : nat64; cover : Cover };
+type Retry = record { running : opt text };
+type Deploys = record { carries : nat64; moot : vec text };
+type SetDeployConfigs = record { repo : text; seq : nat64; configs : DeployConfigs };
+type SetPushPolicy = record { repo : text; seq : nat64; policy : PushPolicy };
+type SetApproved = record { repo : text; seq : nat64; approved : opt vec text; retry : opt Retry; deploys : opt Deploys };
+type SetSite = record { repo : text; root : text };
+type SetSiteDomains = record { repo : text; domains : vec text; proven : opt vec text; seen : opt vec DomainSeen };
+type DomainSeen = record { domain : text; at : DomainSite };
+type CheckNewRepo = record { name : text };
+type CreateRepo = record { name : text };
+type HasCommit = record { oid : blob; repo : text };
+type Standings = record { repo : text; keys : vec text };
+type Standing = variant { Gone; Held; Deploy : nat32 };
+type RecordKind = variant { Site; Release : record { path : text } };
+type RecordArtifact = record { repo : text; kind : RecordKind };
+type ReleaseJob = record { repo : text };
+// A reply larger than a message: its first chunk, and how many more
+// reply_chunk serves under the handle (1 to more).
+type Staged = record { handle : nat64; more : nat32; head : blob };
+type ResultStaged = variant { Ok : Staged; Err : text };
+type ReplyChunk = record { handle : nat64; index : nat32 };
+// A record the authority broadcast: the transaction's hash.
+type Published = record { tx_hash : text };
+type ResultPublished = variant { Ok : Published; Err : text };
+
+// ICRC-21 consent messages: what a wallet shows its user before signing a
+// call to this canister. Field and variant names are the standard's.
+type icrc21_consent_message_metadata = record { language : text; utc_offset_minutes : opt int16 };
+type icrc21_device_spec = variant {
+  GenericDisplay;
+  LineDisplay : record { characters_per_line : nat16; lines_per_page : nat16 };
+};
+type icrc21_consent_message_spec = record { metadata : icrc21_consent_message_metadata; device_spec : opt icrc21_device_spec };
+type icrc21_consent_message_request = record { method : text; arg : blob; user_preferences : icrc21_consent_message_spec };
+type icrc21_consent_message = variant {
+  GenericDisplayMessage : text;
+  LineDisplayMessage : record { pages : vec record { lines : vec text } };
+};
+type icrc21_consent_info = record { consent_message : icrc21_consent_message; metadata : icrc21_consent_message_metadata };
+type icrc21_error_info = record { description : text };
+type icrc21_error = variant {
+  UnsupportedCanisterCall : icrc21_error_info;
+  ConsentMessageUnavailable : icrc21_error_info;
+  InsufficientPayment : icrc21_error_info;
+  GenericError : record { error_code : nat; description : text };
+};
+type icrc21_consent_message_response = variant { Ok : icrc21_consent_info; Err : icrc21_error };
+type icrc10_standard = record { name : text; url : text };
+// What the canister is told once, at install: the authority it answers to.
+type InitArg = record { authority : principal };
+service : (InitArg) -> {
+  // wallet standards (ICRC-10, ICRC-21): a signer asks for a readable
+  // description of a call before signing it; unlisted methods are refused
+  icrc10_supported_standards : () -> (vec icrc10_standard) query;
+  icrc21_canister_call_consent_message : (icrc21_consent_message_request) -> (icrc21_consent_message_response);
+
+  // git smart-HTTP surface (called by the HTTP gateway), /site/<repo>/, and
+  // the git side's half of /api
+  // A push too large for one request is uploaded through git-receive-pack
+  // first, in requests of its own (no new method; docs/TENANCY.md, "Large
+  // histories"; tools/ic-upload.mjs)
+  http_request : (HttpRequest) -> (HttpResponse) query;
+  http_request_update : (HttpRequest) -> (HttpResponse);
+  http_request_streaming_callback : (StreamingCallbackToken) -> (StreamingCallbackHttpResponse) query;
+
+  // the authority
+  get_authority : () -> (opt principal) query;
+  // this canister's own record, ic-git#git: a controller (its governor,
+  // after an upgrade) states the commit and module hash, the authority
+  // publishes once the IC holds that module for this canister
+  registry_publish_canister : (text, text) -> (ResultPublished);
+  // what this canister holds in cycles (public: its controller is a
+  // governor, and the authority asks before a top-up)
+  cycle_balance : () -> (nat64) query;
+  // how many sites the rebuild after an upgrade has yet to certify (the
+  // verifying gateway refuses their pages until it has); 0 when every
+  // site is certified
+  sites_to_certify : () -> (nat64) query;
+  // site hosts (docs/LARGE_SITES.md, section 1): a repo's, and the
+  // SHA-256 of the module this canister installs in every one
+  get_site_host : (text) -> (opt SiteHost) query;
+  site_host_module : () -> (opt text) query;
+  // its messages, from its principal alone
+  set_deploy_configs : (SetDeployConfigs) -> ();
+  set_push_policy : (SetPushPolicy) -> ();
+  set_cover : (SetCover) -> ();
+  set_approved : (SetApproved) -> ();
+  set_site : (SetSite) -> (Result);
+  set_site_domains : (SetSiteDomains) -> (Result);
+  set_site_host : (SetSiteHost) -> (ResultSiteHostChange);
+  site_hosts : (SiteHosts) -> (vec SiteHostOf);
+  site_host_cycles : (SiteHostCycles) -> (vec SiteHostOf);
+  check_new_repo : (CheckNewRepo) -> (ResultText);
+  create_repo : (CreateRepo) -> (Result);
+  has_commit : (HasCommit) -> (bool);
+  standings : (Standings) -> (vec Standing);
+  record_artifact : (RecordArtifact) -> (ResultStaged);
+  release_job : (ReleaseJob) -> (ResultStaged);
+  reply_chunk : (ReplyChunk) -> (ResultBlob);
+
+  // admin API (authorized principals only)
+  // the repair of stored streams git refuses (operators): a page at a
+  // time, from the first object, then after the oid each page names
+  restream_objects : (opt text) -> (ResultRestreamed);
+  // the look for stored trees that are not in git's form (operators):
+  // paged the same way; each named as "<oid>: <what is not>"; it
+  // changes nothing
+  unformed_trees : (opt text) -> (ResultUnformed);
+  dead_push_tokens : () -> (vec text) query;
+  purge_dead_push_token : (text) -> (Result);
+
+  // the move to the git canister (docs/CANISTER_SPLIT.md, step 13): the
+  // freeze (operators), the paged export and its digest (operators and
+  // the named importer, of a frozen store)
+  freeze : () -> (Result);
+  unfreeze : () -> (Result);
+  frozen : () -> (bool) query;
+  set_importer : (principal) -> (Result);
+  get_importer : () -> (opt principal) query;
+  export_page : (opt Cursor) -> (ResultPage);
+  digest_step : () -> (ResultDigest);
+  get_digest : () -> (opt Digest) query;
+  // the import (operators): this canister, frozen, pulls the pages from
+  // the canister named, then digests its copy
+  import_start : (principal) -> (Result);
+  import_status : () -> (opt ImportStatus) query;
+  import_reset : () -> (Result);
+
+  // push tokens: writers of the repo, by the authority's push policy
+  create_push_token : (text, opt nat32, opt text) -> (ResultText);
+  list_push_tokens : (text) -> (vec PushTokenInfo) query;
+  revoke_push_token : (text) -> (bool);
+  revoke_push_token_id : (text) -> (Result);
+
+  // pull requests: opened by writers of the repo, closed by them or by
+  // the author; newest first, the open ones or (false) the finished ones
+  open_pull : (text, text, text, text, text) -> (ResultPull);
+  close_pull : (text, nat64) -> (Result);
+  list_pulls : (text, bool, nat64, nat32) -> (PullPage) query;
+  get_pull : (text, nat64) -> (opt PullView) query;
+
+  // admin allowlist (callable by controllers or authorized principals)
+  authorize : (principal) -> (Result);
+  deauthorize : (principal) -> (Result);
+  list_authorized : () -> (vec principal) query;
+
+  // public reads
+  get_object : (text) -> (opt blob) query;
+  list_refs : (text) -> (vec record { text; text }) query;
+  list_repos : () -> (vec text) query;
+  get_site : (text) -> (opt SiteConfig) query;
+  // whose a domain is: the repo whose site holds it, and the nearest
+  // domain above it that a site holds (docs/TENANCY.md, "Custom domains")
+  get_domain_site : (text) -> (DomainSite) query;
+}

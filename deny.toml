@@ -1,0 +1,81 @@
+# cargo-deny: the dependency gate. ci.yml runs `cargo deny check` on every
+# pull request, Dependabot's included, so a bump that compiles can still be
+# refused for what it brings in. It looks at the graph the attested module
+# is built from: the wasm32 target, without dev-dependencies, at each
+# crate's default features. The authority's `bench` feature
+# (canisters/authority/src/bench.rs) is therefore outside it: no release is
+# built with it, and what only it brings in (wasmi, and the wasmparser
+# 0.239 wasmi 1.1 pins beside the compiler's 0.264) is not checked here.
+# Until 2026-12 wasmi was in every build, and that second wasmparser was
+# the one duplicate of the module's own code the bans below let through.
+#
+# Why each check is here:
+#   advisories   RustSec, fetched at check time and independent of GitHub's
+#                alert pipeline. The first run (2026-11-13) found
+#                RUSTSEC-2026-0387 in crypto-bigint, which GitHub's advisory
+#                database did not carry, so Dependabot showed no alert.
+#   bans         one version of each crate. Two copies of a hash or curve
+#                implementation in the module is twice the code to audit and
+#                a bigger wasm; the sha2 0.11 and ed25519-dalek 3 bumps of
+#                2026-11-13 would have done exactly that while sha1, k256,
+#                ic_principal and ic-multisig stay on digest 0.10. Every
+#                duplicate the graph carries today is listed below with the
+#                crate that pins it.
+#   licenses     the allow list is what the graph carries now; a new licence
+#                is a decision, not a surprise.
+#   sources      crates.io only: a path dependency from outside the
+#                workspace cannot be reproduced from a Cargo.lock alone,
+#                and a git one only by the commit the lock names.
+#
+# Locally: `cargo deny check` (brew install cargo-deny, or cargo install).
+
+[graph]
+targets = ["wasm32-unknown-unknown"]
+all-features = false
+exclude-dev = true
+
+[advisories]
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+# Every entry needs its id and the reason the module is not exposed, so the
+# exception is reviewed with the code. Remove the entry when the fix lands.
+ignore = [
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 timing variability, via k256 0.13 in the EVM signer (crates/evm-signer). The canister never holds a secp256k1 private key: signatures come from the IC's threshold ECDSA, and k256 only parses public keys and recovers them from signatures (crates/evm-signer/src/tx.rs). The fix is k256 0.14, which moves to digest 0.11 and would split sha2 until candid, ic-cdk and ic-multisig move too." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3, via ed25519-dalek 2.2.0 in the git crate (signed-push keys). The bug is in the AVX-512 backend only, which 4.x builds only on nightly for a CPU with avx512ifma and avx512vl. The module is built on stable 1.94.1 (rust-toolchain.toml) for wasm32, which has no AVX-512, so it runs the serial backend. The fix is curve25519-dalek 5, which ed25519-dalek 2 does not allow (^4)." },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained; a proc-macro ic-cdk uses at build time, nothing of it is in the module. Goes when ic-cdk drops it." },
+    { id = "RUSTSEC-2021-0127", reason = "serde_cbor is unmaintained; ic-http-certification uses it for one thing, serializing the witness and the expression path of the IC-Certificate header (its response_header.rs), values this canister made. Nothing is decoded with it, so no input reaches it. Goes when ic-http-certification moves to another CBOR crate." },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "0BSD",
+    "Zlib",
+    "Unlicense",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+# The workspace crates are publish = false; they are under the
+# repository's license (LICENSE, PolyForm-Shield-1.0.0; the demo Apache-2.0), and the
+# check skips them as private either way.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# The workspace crates depend on one another by path, without a version.
+allow-wildcard-paths = true
+skip = [
+    { crate = "syn@2", reason = "proc-macro input: candid_derive, ic-cdk-macros, binrw_derive and darling are on syn 2, serde_derive and futures-macro on syn 3. Build-time only, not in the module." },
+    { crate = "thiserror@1", reason = "candid and ic_principal are on thiserror 1, ic-cdk and ic-dev-kit-rs on 2. Goes when candid moves." },
+    { crate = "thiserror-impl@1", reason = "the proc-macro half of thiserror 1, see above." },
+]
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

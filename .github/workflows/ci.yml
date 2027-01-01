@@ -1,0 +1,126 @@
+# Tests every pull request, Dependabot's included: the canister crates'
+# unit tests, the wasm build, the dependency gate (deny.toml), and the
+# clients' copies and offline tests (the clients job below). The
+# reproducible build and its hash are reproducible-build.yml's job, at
+# release time; this only says the change compiles, passes, and brings in
+# nothing the gate refuses. The local end-to-end pass (tools/e2e-local.sh)
+# is run by hand before a release.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Every action is pinned by commit, with the release it was in a comment:
+# a tag can be moved to other code, a commit cannot. Dependabot
+# (.github/dependabot.yml, github-actions) bumps the commit and the comment
+# together.
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rust-toolchain.toml pins the channel and the wasm target; rustup on
+      # the runner installs them on first use. --locked on both steps: the
+      # committed Cargo.lock is what the release build checks (Dockerfile.build,
+      # cargo fetch --locked), so a change that would rewrite it fails here
+      # rather than passing on a dependency graph nobody committed
+      # (REPRODUCIBLE_BUILD.md, "The lockfile pin needs a real --locked").
+      - name: Unit tests
+        run: cargo test --locked -q -p authority_canister -p git_canister -p governor_canister -p ic-governor -p ic-git-authority -p ic-git-git -p ic-git-common -p ic-git-types -p ic-git-compiler -p ic-custody -p ic-evm-signer -p ic-git-serve -p site_canister
+      - name: Wasm build
+        run: ./tools/build-site-host.sh && cargo build --locked -q --target wasm32-unknown-unknown --release -p authority_canister -p git_canister -p governor_canister
+      # The authority's `bench` feature (canisters/authority/src/bench.rs):
+      # no release is built with it, and the steps above are without it,
+      # so nothing else here would see it stop compiling. Its tests hold
+      # authority.did with bench.did (tools/bench-did.sh) to what that
+      # build exports, and the ingress rules to it.
+      - name: The bench feature
+        run: cargo test --locked -q -p authority_canister --features bench && cargo check --locked -q --target wasm32-unknown-unknown -p authority_canister --features bench
+
+  # The dependency gate: RustSec advisories, one version of each crate,
+  # licences, crates.io only. deny.toml says why each check is there and
+  # carries every exception with its reason. Fails the pull request on a
+  # new advisory even when the code did not change, so a red main here
+  # means the advisory database moved, not the code.
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # cargo-deny from its release binary, pinned by version and sha256,
+      # not cargo-deny-action: the action builds a Docker image on every
+      # run, and a Docker Hub outage (2026-12-16, 429 and 401 on the
+      # runner's anonymous pull) failed the gate without checking anything.
+      # Dependabot does not see this pin: bump the version and the sum
+      # together, the sum from the release's .sha256 asset.
+      - name: Install cargo-deny
+        env:
+          DENY_VERSION: "0.22.2"
+          DENY_SHA256: 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+        run: |
+          name="cargo-deny-${DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${DENY_VERSION}/$name.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/$name/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  # The verification clients: core/verifier.js and the BLS bundle are the
+  # one source the loader and both extensions carry copies of, and each
+  # extension's SHA256SUMS is what its published record names. A copy out
+  # of step, or a sum not rewritten, would ship code nobody reviewed under
+  # a name that says otherwise; these checks fail the pull request
+  # instead. Then the node tests that need no network but the npm registry
+  # (the BLS bundle is rebuilt from the pinned packages): the certified
+  # reader's mainnet vectors and tamper suite, the loader's block
+  # comparison, the extensions' rules and badge handlers, the console's
+  # routes, diffs, checked git objects and its own policy line (which must
+  # be the one the core derives for the file), and tools/verify.mjs and
+  # tools/ic-upload.mjs each under a stand-in git.
+  clients:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # Against main's release list too: a version listed there never
+      # changes (core/RELEASES).
+      - name: Copies in step
+        run: |
+          git fetch -q --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          node tools/sync-core.mjs --check --base origin/main
+          node tools/extension-sums.mjs --check extension extension-firefox
+          node tools/vendor-bls.mjs --check
+          node tools/extension-rules.mjs --check
+      - name: Offline tests
+        run: |
+          node tools/certified-test.mjs
+          node tools/codec-test.mjs
+          node tools/site-host-test.mjs
+          node tools/core-releases-test.mjs
+          node tools/cycles-watch-test.mjs
+          node tools/loader-test.mjs --offline
+          node tools/pinned-policy-test.mjs
+          node tools/extension-sums-test.mjs
+          node tools/extension-domains-test.mjs
+          node tools/extension-hosts-test.mjs
+          node tools/extension-site-hosts-test.mjs
+          node tools/extension-rules-test.mjs
+          node tools/console-routes-test.mjs
+          node tools/console-names-test.mjs
+          node tools/console-objects-test.mjs
+          node tools/console-policy-test.mjs
+          node tools/browser-diff-test.mjs
+          node tools/verify-test.mjs
+          node tools/ic-upload-test.mjs

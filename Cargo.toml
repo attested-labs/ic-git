@@ -1,0 +1,8 @@
+[workspace]
+members = ["canisters/authority", "canisters/git", "canisters/governor", "canisters/site", "crates/authority", "crates/common", "crates/compiler", "crates/custody", "crates/evm-signer", "crates/git", "crates/governor", "crates/serve", "crates/types"]
+resolver = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1

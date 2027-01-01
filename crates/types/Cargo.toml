@@ -1,0 +1,23 @@
+[package]
+name = "ic-git-types"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "What both sides of ic-git's canister boundary agree on (docs/CANISTER_SPLIT.md, section 4): the proof format and its checker, the wire structs, the registry record keys."
+
+[dependencies]
+# Keep candid pinned to the version ic-dev-kit-rs uses (see canisters/authority).
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+hex = "0.4"
+# Oid is the Blob<20> both sides key their stable maps by.
+ic-stable-structures = "0.7"
+# SHA-1 with collision detection, as git itself uses, so a crafted colliding
+# object cannot pass for one the voters approved. No default features: the
+# check needs neither std nor OIDs.
+sha1-checked = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+# Drives the futures the transport answers with (wire.rs), in tests.
+futures = "0.3"

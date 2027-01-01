@@ -1,0 +1,16 @@
+ic-git
+
+Required Notice: Copyright (c) 2026 Jesse Glass (https://github.com/attested-labs/ic-git)
+
+Licensor Line of Business: ic-git, a host for git repositories and for the sites and canisters deployed from them, with the tools that verify what it serves (https://ic-git.com)
+
+Licensed under the PolyForm Shield License 1.0.0 (LICENSE,
+https://polyformproject.org/licenses/shield/1.0.0). Jesse Glass is the
+licensor.
+
+The versions published before this notice, in the history this repository
+had before 2026-12-31, carry the Apache License, Version 2.0
+(licenses/Apache-2.0.txt), and remain under it. demo/ remains under it too.
+
+Code from others keeps its own license: @noble/curves and @noble/hashes
+(MIT, (c) Paul Miller) in core/bls12-381.js and where that file is copied.

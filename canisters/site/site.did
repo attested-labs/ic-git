@@ -1,0 +1,59 @@
+// A site host (docs/LARGE_SITES.md, section 1): one ic-git site at an
+// origin of its own. The git canister creates it, installs this module,
+// is its only controller, and copies the site there; only controllers
+// write. Its init takes no argument: the caller of the install is the git
+// canister, named at /.well-known/ic-git-site.
+type HeaderField = record { text; text };
+type HttpRequest = record { method : text; url : text; headers : vec HeaderField; body : blob };
+type StreamingCallbackToken = record { key : text; content_encoding : text; index : nat; sha256 : opt blob };
+type StreamingCallbackHttpResponse = record { body : blob; token : opt StreamingCallbackToken };
+type StreamingStrategy = variant { Callback : record { callback : func (StreamingCallbackToken) -> (StreamingCallbackHttpResponse) query; token : StreamingCallbackToken } };
+type HttpResponse = record {
+  status_code : nat16;
+  headers : vec HeaderField;
+  body : blob;
+  upgrade : opt bool;
+  streaming_strategy : opt StreamingStrategy;
+};
+// One URL of the site: its path after the first slash, the file's place in
+// the commit's tree, the blob's git id and size.
+type Page = record { url : text; path : text; oid : blob; size : nat64 };
+type Put = record { oid : blob; size : nat64; chunk : nat32; bytes : blob };
+type Stage = record { reset : bool; pages : vec Page };
+type Commit = record { repo : text; commit : text; pages : nat32; manifest : blob };
+type Status = record {
+  git_canister : opt principal;
+  repo : opt text;
+  commit : opt text;
+  pages : nat32;
+  next : opt text;
+  blobs : nat64;
+  bytes : nat64;
+  error : opt text;
+  cycles : nat;
+  memory : nat64;
+  installed : nat64;
+};
+type ResultBool = variant { Ok : bool; Err : text };
+type ResultUnit = variant { Ok; Err : text };
+type ResultCount = variant { Ok : nat32; Err : text };
+type ResultCycles = variant { Ok : nat; Err : text };
+service : () -> {
+  http_request : (HttpRequest) -> (HttpResponse) query;
+  status : () -> (Status) query;
+  // which of these blobs (id, size) it does not hold whole
+  missing : (vec record { blob; nat64 }) -> (vec blob) query;
+  // controllers only: a chunk of a blob (Ok true once whole), the pages of
+  // the next commit, the commit (Ok true when served on return, else once
+  // certified), and its cycles sent to a canister before it is deleted
+  put : (Put) -> (ResultBool);
+  stage : (Stage) -> (ResultCount);
+  commit : (Commit) -> (ResultBool);
+  // controllers only: serve no commit and hold no blob, as the site does
+  // when it serves none (its approval withdrawn, its branch deleted)
+  clear : () -> (ResultUnit);
+  // controllers only: the site's domains, the whole list, which it lists
+  // at /.well-known/ic-domains for the boundary nodes
+  set_domains : (vec text) -> (ResultUnit);
+  drain : (principal) -> (ResultCycles);
+}

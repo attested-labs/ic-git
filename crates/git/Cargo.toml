@@ -1,0 +1,58 @@
+[package]
+name = "ic-git-git"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+description = "ic-git's git side (docs/CANISTER_SPLIT.md, phase 2 step 4): objects, refs, repos, the smart-HTTP protocol, push tokens, site serving, the deploy configs and the proofs a deploy job carries. Knows nothing of the authority: what the authority decides reaches it through the mirrors."
+
+[features]
+# Test hooks for crates that test against this one: enabled only from
+# dev-dependencies, so they never reach a wasm build.
+testing = ["ic-git-common/testing"]
+
+[dependencies]
+# Keep these pinned to the versions ic-dev-kit-rs uses (see canisters/authority).
+ic-dev-kit-rs = { version = "0.5.0", features = ["storage"] }
+ic-cdk = "0.20"
+# The outbox retry timer (outbox.rs).
+ic-cdk-timers = "1"
+candid = "0.10"
+ic-stable-structures = "0.7"
+# The approved set names commits by their ballot key (mirror.rs).
+ic-multisig = { version = "0.2", features = ["candid"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The whole-buffer inflate, which refuses a match reaching before the start
+# of the output, as zlib does and the streaming one (flate2's) does not
+# (store::sound_zlib). The crate flate2 builds, with the features it asks for.
+miniz_oxide = { version = "0.9", features = ["simd"] }
+sha1 = "0.10"
+# Object ids: SHA-1 with collision detection (store::oid_of), as the
+# proofs in crates/types are checked. Plain sha1 stays for pack trailers,
+# a checksum of bytes this side reads or writes whole.
+sha1-checked = { version = "0.10", default-features = false }
+sha2 = "0.10"
+hex = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+# Key-bound pushes (tokens.rs, signed_push.rs): verify the Ed25519 SSH
+# signature on a git push certificate. Verification only: no default
+# features, so no rand/getrandom and nothing that needs the OS.
+ed25519-dalek = { version = "2", default-features = false }
+ic-git-common = { path = "../common" }
+ic-git-types = { path = "../types" }
+# Response certification (certify.rs): the tree, the witnesses and the
+# headers the IC's HTTP gateway verifies; ic-certification for its tree type.
+# It is on base64 0.22, so the workspace is (deny.toml bans two versions),
+# and it brings serde_cbor, excepted there with the reason.
+ic-http-certification = "4.0.1"
+ic-certification = "4.0.1"
+ic-git-serve = { path = "../serve" }
+serde_bytes = "0.11"
+futures = "0.3"
+
+[dev-dependencies]
+ic-git-common = { path = "../common", features = ["testing"] }
+# The site host itself, which the copy is tested against (site_hosts.rs).
+site_canister = { path = "../../canisters/site" }

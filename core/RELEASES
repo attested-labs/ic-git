@@ -1,0 +1,199 @@
+# The verification core as a package: core/verifier.js (Verifier.VERSION
+# names it) with core/bls12-381.js, the BLS verifier it needs. Other
+# projects carry a copy (ic-vote's tools/sync-ic-git-core.mjs vendors both
+# files) and pin a version listed here. One line per version, oldest first:
+#
+#   <version> <sha256 of core/verifier.js> <sha256 of core/bls12-381.js>
+#
+# each the hash of the file's text without its final newline -- what a
+# copy holds from the file's first marker line to its last, and what
+# ic-vote's header records -- then indented lines saying what changed.
+#
+# A listed version never changes: a change to either file is a new
+# version (raise VERSION in core/verifier.js, run
+# `node tools/sync-core.mjs --release`, write the notes), and CI's
+# `node tools/sync-core.mjs --check --base origin/main` fails otherwise.
+# The patch number for a change that reads every certificate and record
+# as before; the minor for one that refuses something it took (a security
+# fix usually is one) or adds a function; the major for a change to what
+# a function takes or returns.
+
+1.0.0 f7171997f6972b82ff123d9aa2bcc8de74106163dde598d7c8ab3f44f5ab8a93 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  The first version named; the core as of ic-git main 532cb1c. Before
+  it a copy was pinned by commit alone. A copy from before ic-git commit
+  874ac9c (#231) is not safe to carry: its certificate reader takes a
+  hash tree whose labels or leaves are not byte strings, which a lying
+  boundary node can use to pass one canister's certified state (module
+  hash, controllers) off as another's (audit 2026-12-05, H1). This
+  version refuses any tree not in the spec's shape.
+
+1.1.0 227fb082af154813b279b6fb24f9bec9987f70427c834b5a4001094a6a17e1ad 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  The governors of 2026-12-09 pinned: kdnwp-tqaaa-aaaab-ahhaa-cai for
+  ic-git (DEFAULTS.governor) and b53er-iyaaa-aaaab-ahg7q-cai for the git
+  canister (DEFAULTS.gitGovernor), both running a5e48260...367c (ic-git
+  v0.3.26), in place of egbya and eba6u (b404b94e...8a7d), which handed
+  their canisters over that day. A canister under the old two is judged
+  ungoverned now (warned, never blocked), as a copy of 1.0.0 judges
+  both canisters since the handover. Nothing else changed.
+
+1.2.0 b2d191a09aa28bf0b346cdc2fdb6779b8b49bf52f721e6d98a04e75acdb19e95 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  Site hosts (docs/LARGE_SITES.md, section 1): a canister of one site,
+  made and controlled by the git canister, at an origin of its own.
+  readSiteHost(id) takes a canister for one only if a certified
+  read_state shows the git canister its only controller and its own
+  answer at /.well-known/ic-git-site, whose IC-Certificate (HTTP
+  certification v2) the core checks itself against the IC's root key,
+  names a repo, a commit and the git canister: a gateway cannot pass
+  one site off at another's host. verify({ siteHost }) checks a site
+  where its site host serves it: those checks first (H1-H3), which say
+  the repo, then the page as at any host, its objects read from the git
+  canister, with no sandbox. judge() calls a canister the git canister
+  alone controls a site host: approved when it runs the module of the
+  ic-git#site-host record, governed (warned) otherwise; checkBackends
+  counts a site's site host among its canisters. The Candid reader
+  takes nat16, nat, bool, variants and func types. Nothing 1.1.0 took
+  is refused.
+
+1.3.0 89a6d921d59f4719319db541bd557949409bd752b9fdaa8deb6f6ecb7ee3a172 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  A record read through the RPC endpoint (no wallet, or a wallet on
+  another chain) is read only once that endpoint says it is on the
+  pinned chain (eth_chainId, asked once per endpoint), as the wallet's
+  chain was already checked: before, a misconfigured or lying endpoint
+  on another chain could answer for the registry (SECURITY.md, "Known
+  residuals"). A read from such an endpoint is refused, which 1.2.0
+  took, hence the minor. Nothing else changes.
+
+1.4.0 d1d9dae5df36a0017311031943628e23a6ec5a13e687e4cf1ce66c4edc6dffd6 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  derivePolicy pins two things more, so a page built with
+  tools/pin-site.mjs runs under the pinned policy whole: each enforceable
+  integrity an inline import map gives (a module loaded by import(), or
+  statically imported by one), and the hash of the empty text, which
+  admits an empty <style> for a CSS-in-JS library to fill through its
+  sheet. Check E accepts and refuses the same pages as 1.3.0, and the
+  canister's read_page with it. Measured in Chrome 159 and Firefox 162
+  (docs/EXTENSION.md, "Measurements", 20 and 21).
+
+1.5.0 edd74c709e77df357d83f5ff61b1968af6e90044bd95278a3cf23a1a8f10bf11 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  A canister is a site host only by its module (audit 2026-12-21, high).
+  readSiteHost has a third check, H0, between H1 and H2: the module the
+  canister's certified state shows is the one the ic-git#site-host
+  record names. Before, a canister anyone made, running a module of
+  their own that certifies a repo's name and the git canister's id at
+  /.well-known/ic-git-site, with its controllers then set to the git
+  canister alone, was read as that repo's site host: verify({ siteHost })
+  verified the repo's recorded page at its origin, and judge() allowed
+  it as a backend with a warning. With no record, or none readable, no
+  canister is a site host. judge() calls a canister the git canister
+  alone controls approved when it runs the recorded module, blocked
+  when it runs another or there is no record (both were governed,
+  allowed and warned), and unreadable when the record cannot be read
+  (was governed). A genuine host is refused between a git canister
+  upgrade and the record that follows it (docs/LARGE_SITES.md, "The
+  release window"). A copy of 1.2.0 to 1.4.0 that reads site hosts is
+  not safe to carry.
+  derivePolicy adds form-action 'self' to every policy: a form in a
+  verified page is not sent to another origin. Check E accepts and
+  refuses the same pages as 1.4.0.
+  pageLead(text) is new: where a page's leading comments and doctype
+  end, comments read as the walk reads them. The loader writes its
+  policy there, and no longer after a comment the parser had already
+  ended (audit 2026-12-21, medium; loader/index.html outside the core
+  also checks the parsed result).
+
+1.6.0 c793709509a898f7570c7e89cd02ab8c2709a1fcb27890bcc67d5c207ed919be 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  verify({ path }) checks a page of a site other than its root, at the
+  site's host or its site host: `path` is the address under the root as
+  a URL spells it. The page is the file the serving answers that
+  address with at the recorded commit -- the file at the path, a
+  directory's index.html, or the bundle's 200.html for an address with
+  no file -- read from the objects and compared with what was served
+  (D). Two checks stand in for the root's B: P, the file is named
+  .html or .htm in any case (any other file of the commit is no page),
+  and B, the root the canister names holds the recorded entrypoint. A
+  site host's own answers under /.well-known are no page. With no path, or
+  index.html, verify is as in 1.5.0, and its result also carries
+  `hash`, the sha256 of the served page.
+  siteHostOf(repo, options) is new: the site host the git canister
+  names for a repo (get_site_host, a query), or null. The caller takes
+  the id only as readSiteHost or verify({ siteHost, repo }) confirms
+  it. The Candid reader takes nat64 and principal.
+  Check E accepts and refuses the same pages as 1.5.0.
+  A file is read only once it is known to be the page: a file on the
+  way to an address, or one that is no HTML page, is told from a
+  directory by its tree's mode and never fetched.
+
+1.7.0 6605877e6d5fa4f148822940b70b66193e45507642a0016cbc807446cc647b99 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  DEFAULTS.zones (ic-git.com) is new: domains under which a name is a
+  site's by its site host's certificate alone, none pinned.
+  readSiteHost also reads the host's certified /.well-known/ic-domains
+  into `domains`; with options.domain, that the list holds it is check
+  H3. A list its certificate does not cover, a malformed one and a
+  stale one are no list.
+  siteAtDomain(domain, options) is new: the site a name under a zone
+  is served as. The git canister says where to look (Z1 get_domain_site,
+  Z2 get_site_host, both queries); the host's certificate is what is
+  taken (H1 H0 H2 H3). `unread` when the git canister could not be
+  asked.
+  Nothing 1.6.0 took is refused, and check E accepts and refuses the
+  same pages.
+
+1.8.0 c806f74ab7301fabe1f7788c57ad546c012d9c2f629101d9add4bf769703c079 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  The readers of the IC's answers know where their bytes end (review of
+  2026-12, medium). The CBOR and Candid readers indexed their buffer
+  bare: a read past the end gave undefined, which arithmetic made a
+  number of and a length an empty slice, so an answer cut short decoded
+  to something, and bytes after a complete value were never looked at.
+  Every read is now checked against the end, and each of these, which
+  1.7.0 took, is refused: a CBOR value or a Candid reply that ends
+  early; bytes after one; a string, array, map, vec, text or blob that
+  claims more than is left; a CBOR float or simple value other than
+  false, true, null and undefined (read as null before); a Candid opt
+  whose flag is neither 0 nor 1; a LEB128 number of more than 40 bytes,
+  and a count or a type index past 2^53; a certificate's /time that is
+  not one whole LEB128 number (C4). A Candid vec is refused by its count
+  when it claims more values than bytes are left, so a vec of null or
+  reserved, whose values fill no byte, is not read. A CBOR integer past
+  2^53 is a bigint, not a rounded number. Hash-tree lookup refuses a
+  node that is not the spec's where it walks one; verify and the
+  certified readers hash a tree first, which refused it already.
+  The registry's answer is read as tools/verify.mjs reads it: three ABI
+  words as hex after 0x, or nothing (no contract: no record). Anything
+  else -- no 0x, not hex, a word more, a bytes20 or a uint64 that
+  overflows its word -- is unread, where only the length was looked at:
+  verify fails R, judge() says unreadable, readSiteHost has no record to
+  hold a module to. The commit and hash are lower-cased. A chain id
+  (eth_chainId, a wallet's or the endpoint's) is hex after 0x or no
+  chain's.
+  Taken, where 1.7.0 refused: the Candid reader reads null, int, nat32,
+  int64 and reserved, and the empty principal (aaaaa-aa) is a principal.
+  The readers (principals, LEB128, Candid, CBOR, lookup) are one block,
+  between "=== codec ===" lines, which browser/index.html carries a copy
+  of (tools/sync-core.mjs writes it, as it now writes the scanner block
+  into tools/verify.mjs); no function a caller has changed. Check E
+  accepts and refuses the same pages as 1.7.0.
+
+1.9.0 808571f7cea0339dbe921a6166f5782126f323b59501191926f6a7261a6061a3 8fb4c84407fd30642cead2738ea58c25c9fbfa016ab2aaa424461eda76357dac
+  One check reads a thing once. A new option, `reads` (a Map): verify,
+  readSiteHost and checkBackends each start one for their own call, and a
+  caller that makes several calls as one check of one page passes the
+  same Map to each, with the same options otherwise. Kept in it, each
+  under what it reads: the chain a provider is on (asked before every
+  record until now), a registry record by its key, a canister's
+  certified state by its id, and a subnet's delegation by the sha256 of
+  its bytes (its signature was checked with every certificate that
+  carried it; the subnet's key and ranges are still read from it for
+  each canister). A read that failed is not kept. Nothing is kept past
+  the Map, and a call given none shares with no other call.
+  readCanisterState given no `reads` reads as before.
+  Asked together, where each waited for the one before: in readSiteHost,
+  once H1 holds, the ic-git#site-host record and the host's two certified
+  answers; in verify, the site's root (get_site) with the record and the
+  page when the host is named, and with `siteHost` and `repo` all three
+  while the host is read; in checkBackends, the canisters known before
+  the site's info with the info. So a request may now be made whose
+  answer no check comes to read (the page of a host that fails H1, a
+  host's answers when it fails H0). The checks, their order, where a
+  failed one ends the list, and every verdict are as in 1.8.0.
+  Measured by tools/site-host-test.mjs, one check of a page at a site
+  host with its backends, two registry endpoints: 27 fetches and 8
+  signature checks in 1.8.0, 20 and 4 now.

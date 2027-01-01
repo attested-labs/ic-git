@@ -1,0 +1,20 @@
+[package]
+name = "governor_canister"
+version = "0.3.0"
+edition = "2021"
+license = "PolyForm-Shield-1.0.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+# The rules: proposals, ballots, the filter and the allowance.
+ic-governor = { path = "../../crates/governor" }
+ic-dev-kit-rs = { version = "0.5.0", features = ["ingress"] }
+
+# Keep these at the versions the git canister uses.
+ic-cdk = "0.20"
+candid = "0.10"
+serde = { version = "1", features = ["derive"] }
+hex = "0.4"

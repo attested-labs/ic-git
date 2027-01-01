@@ -1,0 +1,516 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Content-Security-Policy",
+          "operation": "set",
+          "value": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+        },
+        {
+          "header": "Content-Type",
+          "operation": "set",
+          "value": "text/html; charset=utf-8"
+        },
+        {
+          "header": "Refresh",
+          "operation": "remove"
+        },
+        {
+          "header": "Link",
+          "operation": "remove"
+        },
+        {
+          "header": "Speculation-Rules",
+          "operation": "remove"
+        },
+        {
+          "header": "Set-Cookie",
+          "operation": "remove"
+        },
+        {
+          "header": "Clear-Site-Data",
+          "operation": "remove"
+        },
+        {
+          "header": "NEL",
+          "operation": "remove"
+        },
+        {
+          "header": "Report-To",
+          "operation": "remove"
+        },
+        {
+          "header": "Reporting-Endpoints",
+          "operation": "remove"
+        },
+        {
+          "header": "Content-Disposition",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?umobs-yiaaa-aaaab-agyrq-cai\\.raw\\.icp0\\.io/site/",
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 2,
+    "priority": 3,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://umobs-yiaaa-aaaab-agyrq-cai.raw.icp0.io/site/\\2/\\3\\4"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?umobs-yiaaa-aaaab-agyrq-cai\\.raw\\.icp0\\.io/site/([^/?#]+)(\\?[^#]*)?(#.*)?$",
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 3,
+    "priority": 1,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "regexFilter": "^https://([a-z0-9-]+\\.)*(icp-api\\.io|icp0\\.io|ic0\\.app)/api/v[0-9]+/(canister/|subnet/|status)",
+      "initiatorDomains": [
+        "umobs-yiaaa-aaaab-agyrq-cai.raw.icp0.io",
+        "34koz-jyaaa-aaaab-ahejq-cai.raw.icp0.io",
+        "ic-git.com"
+      ],
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame",
+        "stylesheet",
+        "script",
+        "image",
+        "font",
+        "object",
+        "xmlhttprequest",
+        "ping",
+        "csp_report",
+        "media",
+        "websocket",
+        "webtransport",
+        "webbundle",
+        "other"
+      ]
+    }
+  },
+  {
+    "id": 4,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Content-Security-Policy",
+          "operation": "set",
+          "value": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+        },
+        {
+          "header": "Content-Type",
+          "operation": "set",
+          "value": "text/html; charset=utf-8"
+        },
+        {
+          "header": "Refresh",
+          "operation": "remove"
+        },
+        {
+          "header": "Link",
+          "operation": "remove"
+        },
+        {
+          "header": "Speculation-Rules",
+          "operation": "remove"
+        },
+        {
+          "header": "Set-Cookie",
+          "operation": "remove"
+        },
+        {
+          "header": "Clear-Site-Data",
+          "operation": "remove"
+        },
+        {
+          "header": "NEL",
+          "operation": "remove"
+        },
+        {
+          "header": "Report-To",
+          "operation": "remove"
+        },
+        {
+          "header": "Reporting-Endpoints",
+          "operation": "remove"
+        },
+        {
+          "header": "Content-Disposition",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?34koz-jyaaa-aaaab-ahejq-cai\\.raw\\.icp0\\.io/site/",
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 5,
+    "priority": 3,
+    "action": {
+      "type": "redirect",
+      "redirect": {
+        "regexSubstitution": "https://34koz-jyaaa-aaaab-ahejq-cai.raw.icp0.io/site/\\2/\\3\\4"
+      }
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?34koz-jyaaa-aaaab-ahejq-cai\\.raw\\.icp0\\.io/site/([^/?#]+)(\\?[^#]*)?(#.*)?$",
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 6,
+    "priority": 4,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "regexFilter": "^https?://([^/?#@]*@)?([^/?#@.:]*--)?(umobs-yiaaa-aaaab-agyrq-cai|34koz-jyaaa-aaaab-ahejq-cai)([.:][^/?#]*)?/site([/?#]|$)",
+      "excludedRequestDomains": [
+        "umobs-yiaaa-aaaab-agyrq-cai.raw.icp0.io",
+        "34koz-jyaaa-aaaab-ahejq-cai.raw.icp0.io"
+      ],
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 7,
+    "priority": 4,
+    "action": {
+      "type": "upgradeScheme"
+    },
+    "condition": {
+      "urlFilter": "|http://",
+      "requestDomains": [
+        "umobs-yiaaa-aaaab-agyrq-cai.raw.icp0.io",
+        "34koz-jyaaa-aaaab-ahejq-cai.raw.icp0.io"
+      ],
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 8,
+    "priority": 4,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "regexFilter": "^https?://([^/?#@]*@)?(umobs-yiaaa-aaaab-agyrq-cai|34koz-jyaaa-aaaab-ahejq-cai)\\.raw\\.icp0\\.io(\\.|\\.?:[0-9]+)/site([/?#]|$)",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 9,
+    "priority": 4,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "regexFilter": "^https?://([^/?#@]*@)?(umobs-yiaaa-aaaab-agyrq-cai|34koz-jyaaa-aaaab-ahejq-cai)\\.raw\\.icp0\\.io(:[0-9]+)?/site([/?#]|$)",
+      "resourceTypes": [
+        "sub_frame",
+        "object"
+      ]
+    }
+  },
+  {
+    "id": 10,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Content-Security-Policy",
+          "operation": "set",
+          "value": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+        },
+        {
+          "header": "Content-Type",
+          "operation": "set",
+          "value": "text/html; charset=utf-8"
+        },
+        {
+          "header": "Refresh",
+          "operation": "remove"
+        },
+        {
+          "header": "Link",
+          "operation": "remove"
+        },
+        {
+          "header": "Speculation-Rules",
+          "operation": "remove"
+        },
+        {
+          "header": "Set-Cookie",
+          "operation": "remove"
+        },
+        {
+          "header": "Clear-Site-Data",
+          "operation": "remove"
+        },
+        {
+          "header": "NEL",
+          "operation": "remove"
+        },
+        {
+          "header": "Report-To",
+          "operation": "remove"
+        },
+        {
+          "header": "Reporting-Endpoints",
+          "operation": "remove"
+        },
+        {
+          "header": "Content-Disposition",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?([^/?#@.:]+\\.)*ic-git\\.com/",
+      "resourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 11,
+    "priority": 4,
+    "action": {
+      "type": "upgradeScheme"
+    },
+    "condition": {
+      "regexFilter": "^http://([^/?#@]*@)?([^/?#@.:]+\\.)*ic-git\\.com(:[0-9]+)?([/?#]|$)",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 12,
+    "priority": 4,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "regexFilter": "^https?://([^/?#@]*@)?([^/?#@.:]+\\.)*ic-git\\.com(\\.|\\.?:[0-9]+)([/?#]|$)",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 13,
+    "priority": 4,
+    "action": {
+      "type": "block"
+    },
+    "condition": {
+      "regexFilter": "^https?://([^/?#@]*@)?([^/?#@.:]+\\.)*ic-git\\.com\\.?(:[0-9]+)?([/?#]|$)",
+      "resourceTypes": [
+        "sub_frame",
+        "object"
+      ]
+    }
+  },
+  {
+    "id": 15,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Refresh",
+          "operation": "remove"
+        },
+        {
+          "header": "Link",
+          "operation": "remove"
+        },
+        {
+          "header": "Speculation-Rules",
+          "operation": "remove"
+        },
+        {
+          "header": "Set-Cookie",
+          "operation": "remove"
+        },
+        {
+          "header": "Clear-Site-Data",
+          "operation": "remove"
+        },
+        {
+          "header": "NEL",
+          "operation": "remove"
+        },
+        {
+          "header": "Report-To",
+          "operation": "remove"
+        },
+        {
+          "header": "Reporting-Endpoints",
+          "operation": "remove"
+        },
+        {
+          "header": "Content-Disposition",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?([^/?#@.:]+\\.)*ic-git\\.com/",
+      "excludedResourceTypes": [
+        "main_frame"
+      ]
+    }
+  },
+  {
+    "id": 16,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Content-Security-Policy",
+          "operation": "set",
+          "value": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?umobs-yiaaa-aaaab-agyrq-cai\\.raw\\.icp0\\.io/",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 17,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Content-Security-Policy",
+          "operation": "set",
+          "value": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+        }
+      ]
+    },
+    "condition": {
+      "regexFilter": "^https://([^/?#@]*@)?34koz-jyaaa-aaaab-ahejq-cai\\.raw\\.icp0\\.io/",
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ]
+    }
+  },
+  {
+    "id": 18,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "responseHeaders": [
+        {
+          "header": "Content-Security-Policy",
+          "operation": "set",
+          "value": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'"
+        },
+        {
+          "header": "Refresh",
+          "operation": "remove"
+        },
+        {
+          "header": "Link",
+          "operation": "remove"
+        },
+        {
+          "header": "Speculation-Rules",
+          "operation": "remove"
+        },
+        {
+          "header": "Set-Cookie",
+          "operation": "remove"
+        },
+        {
+          "header": "Clear-Site-Data",
+          "operation": "remove"
+        },
+        {
+          "header": "NEL",
+          "operation": "remove"
+        },
+        {
+          "header": "Report-To",
+          "operation": "remove"
+        },
+        {
+          "header": "Reporting-Endpoints",
+          "operation": "remove"
+        },
+        {
+          "header": "Content-Disposition",
+          "operation": "remove"
+        }
+      ]
+    },
+    "condition": {
+      "requestDomains": [
+        "icp0.io"
+      ],
+      "excludedRequestDomains": [
+        "umobs-yiaaa-aaaab-agyrq-cai.raw.icp0.io",
+        "34koz-jyaaa-aaaab-ahejq-cai.raw.icp0.io"
+      ],
+      "resourceTypes": [
+        "main_frame",
+        "sub_frame"
+      ],
+      "responseHeaders": [
+        {
+          "header": "x-ic-git-repo"
+        }
+      ]
+    }
+  }
+]

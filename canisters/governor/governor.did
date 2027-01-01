@@ -1,0 +1,177 @@
+type Ballot = record {
+  decision : Decision;
+  at_ns : nat64;
+  approver : principal;
+  reason : opt text;
+};
+// What a proposal would do.
+type Change = variant {
+  // Replace the approvers and the threshold.
+  Policy : record { threshold : nat32; approvers : vec principal };
+  // Install the module whose sha256 is `module_sha256` (hex) into the
+  // target in upgrade mode, with `arg`. `commit` is the ic-git commit
+  // (40 hex digits) it is built from.
+  //
+  // The target is stopped first and started after, whatever the
+  // install came to: stopped, it has no call waiting on an answer, so
+  // no answer arrives at code that did not send the call. `running`
+  // (`opt true`) installs into the target as it runs, as every
+  // governor before 0.3.0 did: for a target that will not stop, one of
+  // whose calls is never answered, which could otherwise never be
+  // upgraded again. The ballots are cast on it with the rest.
+  Upgrade : record {
+    arg : blob;
+    module_sha256 : text;
+    commit : text;
+    running : opt bool;
+  };
+  // Make `successor` the target's only controller.
+  Handover : record { successor : principal };
+};
+type Count = record {
+  reached : bool;
+  required : nat32;
+  objections : nat32;
+  approvals : nat32;
+};
+// Which way an approver voted.
+type Decision = variant {
+  // Counts toward the threshold.
+  Approve;
+  // Does not, and counts against nothing: "no", or an approval
+  // withdrawn. A rejection is recorded rather than dropped so a tally
+  // can tell "voted no" from "has not voted", and so that replacing it
+  // later with an approval needs a newer ballot.
+  Reject;
+  // Counts against: a subject with an objection needs one more approval
+  // to be reached. That is no veto while the policy has an approver to
+  // spare, K at most N - 2; above that nobody is left to outweigh it,
+  // and it holds the subject until withdrawn. It must say why, in
+  // [`Approval::reason`].
+  Object;
+};
+type Info = record {
+  threshold : nat32;
+  // Set once a Handover has executed; the governor is inert after it.
+  handed_over_to : opt principal;
+  // The target's method called after each upgrade, if any.
+  after_upgrade : opt text;
+  version : text;
+  target : principal;
+  approvers : vec principal;
+};
+type InitArgs = record {
+  threshold : nat32;
+  // The target's method to call after each upgrade, with the commit
+  // and the module's sha256 (two texts): where the new code is told
+  // what it is, to publish it. ic-git's is `registry_publish_canister`.
+  // None for a target with no such method.
+  after_upgrade : opt text;
+  // The canister this governor controls: ic-git (umobs on mainnet).
+  target : principal;
+  approvers : vec principal;
+};
+type LogEntry = record {
+  id : nat64;
+  at_ns : nat64;
+  ballots : vec Ballot;
+  proposer : principal;
+  change : Change;
+  // "executed: ...", or "withdrawn".
+  outcome : text;
+};
+type LogPage = record {
+  // How many entries the log holds.
+  total : nat64;
+  // The position to ask for next, if there are more.
+  next : opt nat64;
+  // Entries from the requested position on, oldest first.
+  entries : vec LogEntry;
+};
+type ProposalPage = record {
+  // How many proposals are open.
+  total : nat64;
+  // The id to ask from next, if there are more.
+  next : opt nat64;
+  // Open proposals from the requested id on, by id.
+  proposals : vec ProposalView;
+};
+type ProposalView = record {
+  id : nat64;
+  // Why the last attempt to execute it failed, if one did.
+  last_error : opt text;
+  at_ns : nat64;
+  ballots : vec Ballot;
+  // Upgrade only: bytes staged so far, their sha256, and whether that is
+  // the proposal's module (approvals are taken only then).
+  staged_bytes : nat64;
+  count : Count;
+  staged_sha256 : text;
+  proposer : principal;
+  change : Change;
+  ready : bool;
+};
+type Result = variant { Ok : text; Err : text };
+type Result_1 = variant { Ok : nat64; Err : text };
+type Result_2 = variant { Ok : ProposalView; Err : text };
+type Result_3 = variant { Ok : StageStatus; Err : text };
+type Result_4 = variant { Ok; Err : text };
+type Result_5 = variant { Ok : VoteOutcome; Err : text };
+type StageStatus = record {
+  staged_bytes : nat64;
+  staged_sha256 : text;
+  ready : bool;
+};
+type VoteOutcome = record {
+  count : Count;
+  // Present when this ballot brought the proposal to K: what executing
+  // it did, or why it failed (it can then be retried with `execute`).
+  executed : opt Result;
+};
+service : (InitArgs) -> {
+  // What this canister holds in cycles. Public, as nothing else can say:
+  // `canister_status` answers controllers alone, and the governor has
+  // none. Anyone may add to it (the management canister's
+  // `deposit_cycles`).
+  cycle_balance : () -> (nat64) query;
+  // Retry a proposal that reached K but failed to execute (or reached it by
+  // a policy change). Approvers only.
+  execute : (nat64) -> (Result);
+  info : () -> (Info) query;
+  // Executed and withdrawn proposals with their ballots, oldest first, from
+  // position `from`: at most `max` (and at most 100) per call; `next` is
+  // where the following page starts.
+  log : (nat64, nat32) -> (LogPage) query;
+  // Every open proposal. A governor with many large install arguments
+  // open holds more than one reply carries, and this then fails;
+  // `proposals_page` always answers.
+  proposals : () -> (vec ProposalView) query;
+  // Open proposals whose ids are `from` or later, by id: at most `max` per
+  // call, and about 1 MiB; `next` is the id the following page starts at.
+  proposals_page : (nat64, nat32) -> (ProposalPage) query;
+  // Open a proposal. Approvers only. Ballots are separate (`vote`); an
+  // upgrade's module must be staged (`stage`) before it can be approved.
+  propose : (Change) -> (Result_1);
+  // An open proposal as the governor holds it, to an approver about to
+  // vote: an update, so the answer is certified, where the `proposals`
+  // query is one replica's word. Approvers only.
+  review : (nat64) -> (Result_2);
+  // Write a chunk of an upgrade proposal's module at `offset`, which must be
+  // the bytes staged so far (`staged_bytes`). Resending a chunk already
+  // held is harmless. Approvers only; nothing extends a module whose staged
+  // bytes already hash to the proposal's module_sha256.
+  stage : (nat64, nat64, blob) -> (Result_3);
+  // Start the target. Approvers only, and not within half an hour of an
+  // execution's beginning, which starts it itself. For a target that an
+  // execution left stopped: one lost between its stop and its start holds
+  // its proposal for a day, and the target would answer nobody until
+  // then. Starting a target that runs changes nothing.
+  start : () -> (Result_4);
+  // Approve, reject or object (with a reason). A later ballot replaces the
+  // caller's earlier one. The ballot that brings the proposal to K executes
+  // it in the same call.
+  vote : (nat64, Decision, opt text) -> (Result_5);
+  // Drop an open proposal: its proposer, or any approver once the approvers
+  // have turned it down (more reject or object than N - K).
+  withdraw : (nat64) -> (Result_4);
+}

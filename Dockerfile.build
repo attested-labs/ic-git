@@ -1,0 +1,128 @@
+# Reproducible build for the ic-git canister (R1: verifiable backend).
+#
+# Pins every input that affects the output wasm so anyone, on any machine,
+# builds a byte-identical artifact whose sha256 equals the module hash the IC
+# reports for the deployed canister (umobs-yiaaa-aaaab-agyrq-cai). A match
+# proves the running code is exactly this source -- no trust in the deployer.
+#
+#   docker build -f Dockerfile.build -t ic-git-build .
+#   docker run --rm ic-git-build            # prints the module sha256
+#
+# tools/reproducible-build.sh wraps this and diffs against the on-chain hash.
+# Every pin here is part of the output hash.
+
+# Matches rust-toolchain.toml (channel 1.94.1). The platform is pinned because
+# the host triple reaches the artifact through the toolchain's own paths and
+# dependency resolution, so an arm64 and an amd64 rebuild are not the same
+# build. BASE_IMAGE is an override point for the hardened form: pass a digest
+# (rust:1.94.1-slim-bookworm@sha256:...) to pin the base image exactly. Both
+# values belong in the attested BuildDescriptor -- see docs/ATTESTATION.md.
+ARG BASE_IMAGE=rust:1.94.1-slim-bookworm
+FROM --platform=linux/amd64 ${BASE_IMAGE}
+
+# dfx's bundled ic-wasm post-processes the module (shrink + candid/dfx
+# metadata) into the exact artifact installed on-chain, so its version is part
+# of the output hash.
+ARG DFX_VERSION=0.31.0
+# The sha256 of dfinity/sdk's release archive dfx-x86_64-unknown-linux-gnu.tar.gz
+# for DFX_VERSION, as the release publishes it beside the archive (checked
+# against a download on 2026-12-18). A new DFX_VERSION needs its own.
+ARG DFX_SHA256=548a0914fee5ecebe75719618d8d7ad96ba9e023cf91383bb546586b0e10931b
+
+# CARGO_HOME and RUSTUP_HOME are deliberately NOT overridden. The official
+# rust:*-slim base installs its toolchain under RUSTUP_HOME=/usr/local/rustup
+# with CARGO_HOME=/usr/local/cargo; pointing them at /root/* hides the pinned
+# 1.94.1 toolchain from rustup and the next command fails with
+# "no default toolchain configured". The path normalization that keeps those
+# locations out of the wasm lives in tools/build-env.sh, sourced by the build
+# step below and by tools/reproducible-build.sh, so there is one definition
+# rather than two that must be kept in sync.
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl git build-essential pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add wasm32-unknown-unknown
+
+# Pinned dfx, by the hash of its release archive: the build stops if the
+# download is anything else. (Until 2026-12-18 an installer script fetched
+# it, so only the version was pinned, not the bytes.)
+RUN curl -fsSL -o /tmp/dfx.tar.gz \
+      "https://github.com/dfinity/sdk/releases/download/${DFX_VERSION}/dfx-x86_64-unknown-linux-gnu.tar.gz" \
+    && echo "${DFX_SHA256}  /tmp/dfx.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/dfx.tar.gz -C /tmp \
+    && install -m 0755 /tmp/dfx-x86_64-unknown-linux-gnu/dfx /usr/local/bin/dfx \
+    && rm -rf /tmp/dfx.tar.gz /tmp/dfx-x86_64-unknown-linux-gnu \
+    && dfx --version
+
+# A fixed build path so no host-specific source path leaks into the wasm.
+WORKDIR /build
+COPY . .
+
+# This runs the same cargo + ic-wasm pipeline dfx uses to install on
+# mainnet, fully offline. build-env.sh sets the path remapping; sourcing it
+# here rather than in an ENV is what lets the native build reuse the same
+# definition.
+#
+# The lockfile is enforced by `cargo fetch --locked`, not by an environment
+# variable. CARGO_NET_LOCKED is NOT a Cargo setting -- measured against cargo
+# 1.94.1, `CARGO_NET_LOCKED=true cargo build` on a stale lock silently resolved
+# new versions and rewrote Cargo.lock, while `--locked` errored as intended. So
+# the preflight both asserts the committed lock resolves the manifest and warms
+# the registry cache, and the sha256 -c after the build catches any rewrite the
+# preflight could not: a hash built against dependencies nobody attested is
+# exactly as wrong as a hash built from the wrong source.
+RUN cargo fetch --locked --target wasm32-unknown-unknown \
+    && sha256sum Cargo.lock > /tmp/Cargo.lock.sha256 \
+    && . ./tools/build-env.sh \
+    && ./tools/build-site-host.sh \
+    && sha256sum -c /tmp/Cargo.lock.sha256 \
+    && cp target/wasm32-unknown-unknown/release/site_canister.wasm site_host.wasm \
+    && cp target/site-host/site_host.wasm.gz site_host.wasm.gz \
+    && sha256sum site_host.wasm site_host.wasm.gz | tee site_host.wasm.sha256 \
+    && dfx build --check authority \
+    && sha256sum -c /tmp/Cargo.lock.sha256 \
+    && cp .dfx/local/canisters/authority/authority.wasm authority_canister.wasm \
+    && gzip -9 -n -c authority_canister.wasm > authority_canister.wasm.gz \
+    && sha256sum authority_canister.wasm authority_canister.wasm.gz | tee authority_canister.wasm.sha256 \
+    && dfx build --check git_canister \
+    && sha256sum -c /tmp/Cargo.lock.sha256 \
+    && cp .dfx/local/canisters/git_canister/git_canister.wasm git_canister.wasm \
+    && gzip -9 -n -c git_canister.wasm > git_canister.wasm.gz \
+    && sha256sum git_canister.wasm git_canister.wasm.gz | tee git_canister.wasm.sha256 \
+    && cargo build --locked --release --target wasm32-unknown-unknown -p governor_canister \
+    && sha256sum -c /tmp/Cargo.lock.sha256 \
+    && cp target/wasm32-unknown-unknown/release/governor_canister.wasm governor.wasm \
+    && gzip -9 -n -c governor.wasm > governor.wasm.gz \
+    && sha256sum governor.wasm governor.wasm.gz | tee governor.wasm.sha256
+
+# The installed artifact is the GZIPPED module: the IC accepts gzip-compressed
+# wasm and reports the module hash of the compressed bytes, and the module is
+# above the 2 MiB ingress limit uncompressed, so this cuts a slow upload by
+# 3x. `gzip -n` omits the timestamp and name, and the gzip binary is the
+# base image's, so the .gz is as reproducible as the .wasm. Both hashes are
+# printed; the on-chain hash matches the .gz line.
+#
+# The two modules (docs/CANISTER_SPLIT.md) are built by the same dfx
+# pipeline: the authority (authority_canister.wasm, umobs) and the git
+# canister (git_canister.wasm, 34koz). `dfx build --check` builds without a
+# canister id, and the id reaches no byte of the module (measured at dfx
+# 0.31.0 against a --network ic build), so the two hashes are what those
+# canisters report once installed. Each is copied out and hashed before the
+# next build starts. Until 2026-12 a third module was built first, both
+# sides in one canister, which no mainnet canister ran after the cut.
+#
+# The governor (canisters/governor, docs/GOVERNANCE.md section 5) is built in
+# the same run, after ic-git's hashes are taken, with plain cargo: it carries
+# no candid metadata (callers pass canisters/governor/governor.did), and its
+# build cannot touch ic-git's bytes, which are already copied out and hashed.
+#
+# Declared AFTER the build so it can never invalidate the build layer or reach
+# the wasm: it only records WHICH tree produced the hash above. .git is not in
+# the build context (.dockerignore), so the container cannot tell a clean
+# checkout from a working tree with local edits -- tools/reproducible-build.sh
+# is what refuses a dirty tree and passes the commit in here.
+ARG SOURCE_COMMIT=unknown
+LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
+
+CMD ["cat", "/build/authority_canister.wasm.sha256", "/build/git_canister.wasm.sha256", "/build/governor.wasm.sha256", "/build/site_host.wasm.sha256"]

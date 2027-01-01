@@ -1,0 +1,77 @@
+// The build spike's bench (canisters/authority/src/bench.rs): the candid of
+// the methods a build with the `bench` feature has beside authority.did's,
+// and of the types only they name. A release has none of them, so they
+// are not in authority.did. The service of a bench build is the two files
+// together: these types, then authority.did with these methods added to
+// its service (tools/bench-did.sh writes it; the canister's tests hold
+// the result to what a bench build exports). ResultNat64 and Result are
+// authority.did's.
+
+type ResultBlob = variant { Ok : blob; Err : text };
+
+type CompileInfo = record { wasm_len : nat64; sha256_hex : text };
+type ResultCompileInfo = variant { Ok : CompileInfo; Err : text };
+
+type MeteredCompile = record {
+  wasm_len : nat64;
+  sha256_hex : text;
+  instructions : nat64;
+};
+type ResultMetered = variant { Ok : MeteredCompile; Err : text };
+type MeasureResult = record { funcs : nat32; wasm_len : nat64; instructions : nat64 };
+type ResultMeasure = variant { Ok : MeasureResult; Err : text };
+type JobProgress = record {
+  done : bool;
+  done_funcs : nat32;
+  total_funcs : nat32;
+  instructions : nat64;
+};
+type ResultJob = variant { Ok : JobProgress; Err : text };
+
+type DistributeReport = record {
+  wasm_len : nat64;
+  sha256_hex : text;
+  module_count : nat32;
+  worker_count : nat32;
+};
+type ResultDistribute = variant { Ok : DistributeReport; Err : text };
+
+type RunReport = record {
+  output : text;
+  output_len : nat64;
+  exit_code : int32;
+  instructions : nat64;
+};
+type ResultRun = variant { Ok : RunReport; Err : text };
+
+service : {
+  // on-chain build: R0 WAT assembler
+  compile_wat : (text) -> (ResultBlob) query;
+  compile_wat_info : (text) -> (ResultCompileInfo) query;
+
+  // on-chain build: R1 minimal language compiler
+  compile_lang : (text) -> (ResultBlob) query;
+  compile_lang_info : (text) -> (ResultCompileInfo) query;
+
+  // R2: metering, ceiling measurement, resumable compile
+  compile_lang_metered : (text) -> (ResultMetered);
+  measure_compile : (nat32) -> (ResultMeasure);
+  compile_job_start : (text) -> (ResultNat64);
+  compile_job_step : (nat64, nat32) -> (ResultJob);
+  compile_job_take : (nat64) -> (ResultBlob);
+
+  // R3: separate compilation across modules
+  compile_module : (text) -> (ResultBlob) query;
+  link_module_objects : (vec blob) -> (ResultBlob) query;
+  compile_and_link_info : (vec text) -> (ResultCompileInfo) query;
+
+  // R4: distribute compilation across a worker fleet
+  set_compiler_workers : (vec principal) -> (Result);
+  get_compiler_workers : () -> (vec principal) query;
+  compile_distributed : (vec text) -> (ResultBlob);
+  compile_distributed_info : (vec text) -> (ResultDistribute);
+
+  // R6 spike: interpret a wasm32-wasip1 module in-canister (the rustc.wasm host)
+  run_wasm : (blob) -> (ResultRun);
+  run_wat : (text) -> (ResultRun);
+}
