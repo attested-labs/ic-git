@@ -127,6 +127,15 @@ type Restreamed = record {
   next : opt text;
 };
 type ResultRestreamed = variant { Ok : Restreamed; Err : text };
+type Swept = record {
+  kept : nat64;
+  erasing : bool;
+  looked : nat64;
+  erased : nat64;
+  erased_bytes : nat64;
+  done : bool;
+};
+type ResultSwept = variant { Ok : Swept; Err : text };
 type Unformed = record {
   checked : nat64;
   trees : nat64;
@@ -271,6 +280,9 @@ service : (InitArg) -> {
   // the repair of stored streams git refuses (operators): a page at a
   // time, from the first object, then after the oid each page names
   restream_objects : (opt text) -> (ResultRestreamed);
+  // every object no ref of any repo reaches, erased: of a frozen store,
+  // a page a call until it answers done
+  sweep_objects : () -> (ResultSwept);
   // the look for stored trees that are not in git's form (operators):
   // paged the same way; each named as "<oid>: <what is not>"; it
   // changes nothing

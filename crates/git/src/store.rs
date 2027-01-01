@@ -112,21 +112,20 @@ thread_local! {
     /// none, and a read then asks nothing more of stable memory.
     static ANY_WITHDRAWN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 
-    /// Counts the withdrawals since this module was installed
-    /// (`withdrawals`). Heap state: a call waiting on another canister
+    /// Counts the objects erased since this module was installed
+    /// (`erasures`). Heap state: a call waiting on another canister
     /// does not outlive an upgrade.
-    static WITHDRAWALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ERASURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // --- withdrawn commits --------------------------------------------------------
 
-/// Is `oid` a withdrawn commit? One is in the store and is read by no
-/// one: `get_object_stored` answers as if it were not held, so no walk
-/// passes it, no pack carries it and no page shows it; its mark is not
-/// seen (`shown_whole`), so no push rests on it unread; and a push that
-/// brings it again is refused (pack.rs `reachable_in`). Its bytes stay
-/// where they were, for an operator's export alone: nothing is taken out
-/// of the store, since the marks of what is whole stand on that.
+/// Is `oid` a withdrawn commit? One is erased when it is withdrawn
+/// (`withdraw`), and its id is kept here so that it is not held again:
+/// a push that brings it is refused (pack.rs `reachable_in`), and its
+/// bytes are not written (`put_stored`), by a push, an upload or an
+/// import. Were they in the store all the same, `get_object_stored`
+/// answers as if they were not and `shown_whole` sees no mark of it.
 ///
 /// A commit is withdrawn by a reset of its repo's history (reset.rs),
 /// and only one that no ref of any repo reached once the reset was made.
@@ -145,24 +144,25 @@ pub fn withdrawn(oid: &Oid) -> bool {
     any && WITHDRAWN.with(|w| w.borrow().contains_key(oid))
 }
 
-/// Withdraw these commits (`withdrawn`). There is no way back.
+/// Withdraw these commits (`withdrawn`), and erase them: the id stays
+/// withdrawn, and the bytes are gone. There is no way back.
 pub fn withdraw(commits: impl IntoIterator<Item = Oid>) {
     WITHDRAWN.with(|w| {
         let mut w = w.borrow_mut();
         for oid in commits {
             w.insert(oid, ());
+            erase(&oid);
         }
     });
     ANY_WITHDRAWN.with(|a| a.set(None));
-    WITHDRAWALS.with(|n| n.set(n.get() + 1));
+    ERASURES.with(|n| n.set(n.get() + 1));
 }
 
-/// How many times commits have been withdrawn since this module was
-/// installed: a push checked before a withdrawal and applied after it
-/// may rest on what was withdrawn in between, and is told to come again
-/// (receive.rs `handle`).
-pub fn withdrawals() -> u64 {
-    WITHDRAWALS.with(|n| n.get())
+/// A count that moves whenever an object is erased or a commit
+/// withdrawn: a push checked before and applied after may rest on what
+/// went in between, and is told to come again (receive.rs `handle`).
+pub fn erasures() -> u64 {
+    ERASURES.with(|n| n.get())
 }
 
 /// How many commits are withdrawn.
@@ -403,9 +403,35 @@ fn stored_value_at(object_type: ObjectType, content: &[u8], level: Compression) 
     stored_value_metered_at(object_type, content, level, &mut unmetered, &std::cell::Cell::new(0)).expect("no meter stops it")
 }
 
-/// Write a value made by `stored_value` under the oid `oid_of` gave.
+/// Write a value made by `stored_value` under the oid `oid_of` gave. A
+/// withdrawn commit is not written (`withdrawn`): a push that brings one
+/// is refused, and what came with it is not kept either.
 pub fn put_stored(oid: Oid, value: Vec<u8>) {
+    if value.first() == Some(&(ObjectType::Commit as u8)) && withdrawn(&oid) {
+        return;
+    }
     OBJECTS.with(|o| o.borrow_mut().insert(oid, value));
+}
+
+/// Erase `oid`: its bytes and its mark. How many bytes it was stored in.
+/// The caller has shown that nothing kept names it (sweep.rs), or that
+/// it is withdrawn (`withdraw`).
+pub fn erase(oid: &Oid) -> u64 {
+    ERASURES.with(|n| n.set(n.get() + 1));
+    WHOLE.with(|w| w.borrow_mut().remove(oid));
+    OBJECTS.with(|o| o.borrow_mut().remove(oid)).map_or(0, |v| v.len() as u64)
+}
+
+/// The ids of up to `most` marked objects after `after`, in order
+/// (sweep.rs).
+pub fn mark_ids(after: Option<&Oid>, most: usize) -> Vec<Oid> {
+    WHOLE.with(|w| w.borrow().keys_range((from(after), Bound::Unbounded)).take(most).collect())
+}
+
+/// The ids of up to `most` objects after `after`, in order, their values
+/// not read.
+pub fn object_ids(after: Option<&Oid>, most: usize) -> Vec<Oid> {
+    OBJECTS.with(|o| o.borrow().keys_range((from(after), Bound::Unbounded)).take(most).collect())
 }
 
 /// Does `zlib` inflate in zlib, and so in git, to `len` bytes? The
@@ -626,11 +652,14 @@ pub fn get_object(oid: &Oid) -> Option<Vec<u8>> {
 /// inflated, a file it left as it was is not loaded to learn it is a
 /// file.
 ///
-/// Nothing is ever taken out of the store (no push, upload, import or
-/// repair removes an object, and none is deleted with its repo or its
-/// refs), so what was whole once is whole for good, whichever repo's
-/// walk showed it: the mark is of the store, not of a repo, and there is
-/// no unmarking. An object with no mark is not known to lack anything;
+/// No push, upload, import or repair takes an object out of the store,
+/// and none is deleted with its repo or its refs, so what was whole once
+/// is whole still, whichever repo's walk showed it: the mark is of the
+/// store, not of a repo. Two things erase, and each takes the marks it
+/// would leave wrong with it: a history replaced erases its commits and
+/// unmarks every commit and tag no ref reaches (reset.rs,
+/// `marks_outside`), and a sweep erases what no ref reaches, mark and
+/// all (sweep.rs). An object with no mark is not known to lack anything;
 /// no walk has shown it whole since the marks began (2026-12), and the
 /// next that meets it reads it.
 ///
@@ -1008,7 +1037,7 @@ pub fn import_object(oid: Oid, value: Vec<u8>) -> Result<(), String> {
         return Err(format!("object {hex}: an oid is 20 bytes"));
     }
     claimed(&oid, &value).map_err(|why| format!("object {hex}: {why}"))?;
-    OBJECTS.with(|o| o.borrow_mut().insert(oid, value));
+    put_stored(oid, value);
     Ok(())
 }
 

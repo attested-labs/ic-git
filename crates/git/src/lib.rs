@@ -32,6 +32,7 @@ pub mod site;
 pub mod site_hosts;
 pub mod smart_http;
 pub mod store;
+pub mod sweep;
 pub mod to_authority;
 pub mod tokens;
 pub mod transfer;

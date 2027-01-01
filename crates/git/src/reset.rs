@@ -10,11 +10,12 @@
 //! way a deploy branch leaves its history, and it takes the history's
 //! commits out of every read with it.
 //!
-//! What it does not do. It takes nothing out of the store: the bytes stay
-//! where they are, for an operator's export alone. It withdraws no tree
-//! and no blob: the ones the new history shares are its own, and the id
-//! of one it does not share is learned from a withdrawn commit or from
-//! the bytes themselves. And it withdraws only what the old tip reached
+//! A withdrawn commit is erased, and its id kept so that it is not held
+//! again. What the reset does not do: it erases no tree and no blob. The
+//! ones the new history shares are its own, and the id of one it does
+//! not share is learned from a withdrawn commit or from the bytes
+//! themselves; a sweep of the store erases those (sweep.rs), with
+//! whatever else no ref reaches. And it withdraws only what the old tip reached
 //! that no ref of any repo reaches afterwards: a commit another repo
 //! holds is that repo's still, and one that no ref reached before the
 //! reset either (what a deleted branch left) is not met by its walk.
@@ -166,7 +167,7 @@ mod tests {
             assert!(store::shown_whole(&c).is_none(), "its mark is not seen");
             assert!(!crate::graph::commit_of("reset", &c, 100));
             assert!(crate::pack::closure(&[c], &[]).is_err(), "not fetched by its id");
-            assert!(store::export_object(&c).is_some(), "its bytes are where they were");
+            assert!(store::export_object(&c).is_none(), "its bytes are erased");
         }
         // The new root is read as before, and a tree of the old history
         // is not withdrawn.
@@ -246,7 +247,7 @@ mod tests {
         let checked = receive::prepare("rests", &request, &body, &mut |_| Ok(())).ok().unwrap();
         reset("rests", &root, &mut free).unwrap();
         let report = String::from_utf8_lossy(&receive::handle("rests", request, checked).report).to_string();
-        assert!(report.contains("ng refs/heads/kept-back history was withdrawn"), "{report}");
+        assert!(report.contains("ng refs/heads/kept-back objects were erased"), "{report}");
         assert_eq!(store::get_ref("rests", "refs/heads/kept-back"), None);
 
         // A branch set at a withdrawn commit by its id alone: its mark

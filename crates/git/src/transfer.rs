@@ -97,6 +97,32 @@ pub const MAX_RECORD: usize = 3 << 19;
 
 // --- the freeze --------------------------------------------------------------
 
+thread_local! {
+    /// Counts what may have moved the store (`thaws`).
+    static THAWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A count that moves whenever the store may have: at each thaw, and at
+/// each record an import applies, which writes the store frozen as it
+/// is. A walk of the frozen store that spans calls (sweep.rs) is of a
+/// store that stood still, and is dropped when the count has moved.
+pub fn thaws() -> u64 {
+    THAWS.with(|t| t.get())
+}
+
+fn moved() {
+    THAWS.with(|t| t.set(t.get() + 1));
+}
+
+/// Refused while an import runs here: it writes the store, frozen as it
+/// is.
+pub fn check_no_import() -> Result<(), String> {
+    match import_running() {
+        true => Err("an import is running: it writes the store".to_string()),
+        false => Ok(()),
+    }
+}
+
 pub fn frozen() -> bool {
     kv::get_json::<bool>(FROZEN_KEY).unwrap_or(false)
 }
@@ -135,6 +161,7 @@ pub fn unfreeze() -> Result<(), String> {
     }
     kv::remove(FROZEN_KEY);
     kv::remove(DIGEST_KEY);
+    moved();
     close_import_if_thawed();
     Ok(())
 }
@@ -419,6 +446,7 @@ pub fn export_page(cursor: Option<Cursor>) -> Result<Page, String> {
 /// Take one exported record in. Each kind's write checks what it can:
 /// the key's shape, and for an object that its bytes are the object.
 fn apply(r: &Record) -> Result<(), String> {
+    moved();
     let text = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| format!("a {:?} key or value is not text", r.kind));
     match r.kind {
         Kind::Repos => {

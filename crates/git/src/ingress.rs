@@ -35,6 +35,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("registry_publish_canister", Operator),
     ("restream_objects", Operator),
     ("unformed_trees", Operator),
+    ("sweep_objects", Operator),
     ("freeze", Operator),
     ("unfreeze", Operator),
     ("set_importer", Operator),

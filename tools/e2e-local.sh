@@ -643,6 +643,7 @@ ROLD1=$(git -C "$RW" rev-parse HEAD~1)
 ROLD2=$(git -C "$RW" rev-parse HEAD)
 expect "pushed, two commits" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" main 2>&1 || true)" 'new branch'
 git -C "$RW" checkout -q --orphan fresh
+git -C "$RW" rm -q -f f
 echo 'new terms' >"$RW/LICENSE"; git -C "$RW" add LICENSE; git -C "$RW" commit -qm 'a new start'
 RNEW=$(git -C "$RW" rev-parse HEAD)
 expect "an unrelated root is refused on the deploy branch" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push --force "$RURL" fresh:main 2>&1 || true)" 'non-fast-forward'
@@ -1718,6 +1719,33 @@ FUND=$(funding)
 expect "  ...on record, not from the pool" "$FUND" "sent = $(( SENT2 + 1000000000000 )) : nat64"
 expect "  ...and not asked what it held" "$FUND" 'balance_before = null'
 call "$OP" authority set_pricing "$(pricing 1000000000000)" >/dev/null
+
+section "the store swept"
+# What no ref of any repo reaches is erased, by an operator, on a frozen
+# store (crates/git/src/sweep.rs): the files of the history e2e-reset
+# left, with whatever else the sections above left unreached.
+ROLDFILE=$(git -C "$RW" rev-parse "$ROLD2:f")
+expect "a file of the replaced history is still read by its id" "$(ic anonymous get_object "(\"$ROLDFILE\")" --query)" 'opt blob'
+expect "a tenant sweeps nothing" "$(ic "$TEN" sweep_objects)" 'is not an operator'
+expect "nor an operator, of a store that moves" "$(ic "$OP" sweep_objects)" 'freeze first'
+ic "$OP" freeze >/dev/null
+SWEPT=
+for _ in $(seq 40); do
+  SWEPT=$(ic "$OP" sweep_objects)
+  case "$SWEPT" in *'done = true'*) break ;; esac
+done
+ic "$OP" unfreeze >/dev/null
+expect "swept, a page a call, to the end" "$(flat "$SWEPT")" 'done = true'
+refuse "  ...and something was erased" "$(flat "$SWEPT")" 'erased = 0 '
+expect "  ...the file of the replaced history with it" "$(ic anonymous get_object "(\"$ROLDFILE\")" --query)" '^\(null\)$'
+for r in e2e-reset e2e-super e2e-app; do
+  rm -rf "$WORK/swept-clone"
+  git clone -q "http://$HOST/$r.git" "$WORK/swept-clone" 2>/dev/null || true
+  expect "  ...and $r is cloned whole" "$(git -C "$WORK/swept-clone" fsck 2>&1; echo "fsck $?")" '^fsck 0$'
+done
+expect "  ...a site is served as before" "$(served | cut -c1-3)" '^200$'
+echo swept >>"$RW/LICENSE"; git -C "$RW" commit -qam 'after the sweep'
+expect "  ...and a push lands as before" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" fresh:main 2>&1 || true)" 'fresh -> main'
 
 section "the freeze and the copy (step 13)"
 # docs/CANISTER_SPLIT.md, step 13: an operator freezes the git side, and

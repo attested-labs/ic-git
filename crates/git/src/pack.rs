@@ -104,6 +104,12 @@ pub(crate) fn children(object_type: ObjectType, content: &[u8]) -> Result<Vec<Oi
     children_read(object_type, content, Trees::Held)
 }
 
+/// What a stored object names, read as a clone reads it: what a clone of
+/// a ref that reaches it is sent next (sweep.rs).
+pub(crate) fn children_as_stored(object_type: ObjectType, content: &[u8]) -> Result<Vec<Oid>, String> {
+    children_read(object_type, content, Trees::AsStored)
+}
+
 /// How a walk reads a tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Trees {
@@ -261,8 +267,8 @@ pub fn closure(wants: &[Oid], haves: &[Oid]) -> Result<Vec<(Oid, ObjectType)>, S
 /// to learn it (receive.rs `check_one`).
 /// No tree and no blob is read (a blob a ref or a tag names is itself,
 /// and no further). Whatever a ref reaches was whole when the ref was
-/// set, and nothing is ever taken out of the store, so reaching one of
-/// these is reaching objects that are all there. A tip the store does
+/// set, and nothing a ref reaches is taken out of the store, so reaching
+/// one of these is reaching objects that are all there. A tip the store does
 /// not hold is skipped. Read from the store alone, never a push's pack:
 /// what is marked is in the store.
 ///
