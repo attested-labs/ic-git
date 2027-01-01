@@ -28,7 +28,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # of the output, as zlib does and the streaming one (flate2's) does not
 # (store::sound_zlib). The crate flate2 builds, with the features it asks for.
 miniz_oxide = { version = "0.9", features = ["simd"] }
-sha1 = "0.10"
+sha1 = "0.11"
 # Object ids: SHA-1 with collision detection (store::oid_of), as the
 # proofs in crates/types are checked. Plain sha1 stays for pack trailers,
 # a checksum of bytes this side reads or writes whole.
