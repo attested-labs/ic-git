@@ -19,7 +19,7 @@ hex = { version = "0.4", features = ["serde"] }
 # sha3 for keccak256; k256 (pure Rust, no getrandom without the rand feature)
 # to decompress the SEC1 pubkey into an EOA and to find the recovery id by
 # trial recovery. Both build cleanly to wasm32-unknown-unknown.
-sha3 = "0.10"
+sha3 = "0.12"
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "alloc"] }
 # The gas balances a tenant's transaction is held against (GasPayer), and
 # the key-value store and clock the signer keeps its state in (Host).
