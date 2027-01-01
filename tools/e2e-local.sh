@@ -643,6 +643,7 @@ ROLD1=$(git -C "$RW" rev-parse HEAD~1)
 ROLD2=$(git -C "$RW" rev-parse HEAD)
 expect "pushed, two commits" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" main 2>&1 || true)" 'new branch'
 git -C "$RW" checkout -q --orphan fresh
+git -C "$RW" rm -q -f f
 echo 'new terms' >"$RW/LICENSE"; git -C "$RW" add LICENSE; git -C "$RW" commit -qm 'a new start'
 RNEW=$(git -C "$RW" rev-parse HEAD)
 expect "an unrelated root is refused on the deploy branch" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push --force "$RURL" fresh:main 2>&1 || true)" 'non-fast-forward'

@@ -16,7 +16,8 @@
 //! no push lands, no upload stores, no ref moves and no history is
 //! reset, so what the first part found is still what the refs reach when
 //! the second erases; the walk is dropped if the store thaws before it
-//! is done, and begun again. What an upload stored and had not yet
+//! is done, or an import writes it (`transfer::thaws`), and begun again.
+//! A digest of the store taken before is forgotten. What an upload stored and had not yet
 //! landed is erased with the rest, and the upload is begun again.
 //!
 //! The marks stay right (`store::shown_whole`): an object erased had no
@@ -77,6 +78,9 @@ pub fn page(more: &mut dyn FnMut() -> bool) -> Result<Swept, String> {
         return Err("freeze first: a sweep is of a store that does not move, and erases what no ref reaches when it began".to_string());
     }
     crate::transfer::check_no_import()?;
+    // A digest of this freeze, taken or under way, is of a store the
+    // sweep changes: it starts again once the sweep is done.
+    crate::transfer::forget_digest();
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let thaws = crate::transfer::thaws();
@@ -216,6 +220,8 @@ mod tests {
         }
         let stray = store::put_object(ObjectType::Blob, b"a stray file");
         crate::transfer::freeze().unwrap();
+        crate::transfer::digest_step().unwrap();
+        assert!(crate::kv::get_bytes("transfer:digest").is_some());
         // Two objects a page.
         let mut pages = 0;
         let mut out = Swept::default();
@@ -231,6 +237,7 @@ mod tests {
         }
         assert!(pages > 5, "{pages}");
         assert_eq!((out.kept, out.erased), (18, 1));
+        assert!(crate::kv::get_bytes("transfer:digest").is_none(), "a digest of the store before the sweep is forgotten");
         assert!(store::export_object(&stray).is_none());
 
         // A walk under way when the store thaws is dropped: a push since
