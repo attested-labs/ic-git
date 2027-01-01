@@ -174,15 +174,25 @@ fn step(state: &mut State, more: &mut dyn FnMut() -> bool) -> Result<bool, Strin
         }
         let after = state.erasing.expect("the erasing begun");
         let ids = store::object_ids(after.as_ref(), ERASE_STEP);
-        let Some(last) = ids.last().copied() else { return Ok(true) };
+        if ids.is_empty() {
+            return Ok(true);
+        }
+        // An erasure reads the value it removes, which may be the most
+        // an object can be: `more` is asked before each after the
+        // step's first, and the place kept is the last id gone through.
+        let mut first = true;
         for oid in ids {
-            state.looked += 1;
             if !state.kept.contains(&oid) {
+                if !first && !more() {
+                    return Ok(false);
+                }
+                first = false;
                 state.erased += 1;
                 state.erased_bytes += store::erase(&oid);
             }
+            state.looked += 1;
+            state.erasing = Some(Some(oid));
         }
-        state.erasing = Some(Some(last));
     }
 }
 
@@ -272,6 +282,24 @@ mod tests {
         assert_eq!((out.kept, out.erased), (18, 1));
         assert!(crate::kv::get_bytes("transfer:digest").is_none(), "a digest of the store before the sweep is forgotten");
         assert!(store::export_object(&stray).is_none());
+
+        // Two strays next to each other in a step are erased a page
+        // each, when a page has room for one.
+        let strays: Vec<Oid> = (0..4).map(|i| store::put_object(ObjectType::Blob, format!("stray {i}").as_bytes())).collect();
+        let mut calls = 0;
+        let mut out = Swept::default();
+        while !out.done {
+            let mut left = 4;
+            out = page(&mut || {
+                left -= 1;
+                left > 0
+            })
+            .unwrap();
+            calls += 1;
+            assert!(calls < 100);
+        }
+        assert_eq!(out.erased, 4);
+        assert!(strays.iter().all(|s| store::export_object(s).is_none()));
 
         // A sweep that stops part way through its erasing leaves no mark
         // on what is not kept: a commit whose file is erased and which
