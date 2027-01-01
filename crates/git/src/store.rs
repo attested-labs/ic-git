@@ -422,6 +422,12 @@ pub fn erase(oid: &Oid) -> u64 {
     OBJECTS.with(|o| o.borrow_mut().remove(oid)).map_or(0, |v| v.len() as u64)
 }
 
+/// The ids of up to `most` marked objects after `after`, in order
+/// (sweep.rs).
+pub fn mark_ids(after: Option<&Oid>, most: usize) -> Vec<Oid> {
+    WHOLE.with(|w| w.borrow().keys_range((from(after), Bound::Unbounded)).take(most).collect())
+}
+
 /// The ids of up to `most` objects after `after`, in order, their values
 /// not read.
 pub fn object_ids(after: Option<&Oid>, most: usize) -> Vec<Oid> {

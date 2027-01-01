@@ -15,7 +15,9 @@
 //! the store's ids and erases each one the first did not meet. Frozen,
 //! no push lands, no upload stores, no ref moves and no history is
 //! reset, so what the first part found is still what the refs reach when
-//! the second erases; the walk is dropped if the store thaws before it
+//! the second erases. Before anything is erased, every mark of an object
+//! not kept is taken away, so a sweep that stops part way leaves no mark
+//! on what it has begun to take apart; the walk is dropped if the store thaws before it
 //! is done, or an import writes it (`transfer::thaws`), and begun again.
 //! A digest of the store taken before is forgotten. What an upload stored and had not yet
 //! landed is erased with the rest, and the upload is begun again.
@@ -43,7 +45,11 @@ struct State {
     thaws: u64,
     queue: Vec<Oid>,
     kept: BTreeSet<Oid>,
-    /// The second part has begun, and is after this id.
+    /// The walk is done and the marks are gone through, after this id:
+    /// every mark of an object not kept is taken away before anything
+    /// is erased.
+    unmarking: Option<Option<Oid>>,
+    /// The erasing has begun, and is after this id.
     erasing: Option<Option<Oid>>,
     looked: u64,
     erased: u64,
@@ -91,7 +97,7 @@ pub fn page(more: &mut dyn FnMut() -> bool) -> Result<Swept, String> {
             // What an upload holds or has staged rests on objects no ref
             // reaches yet.
             crate::upload::forget();
-            State { thaws, queue: store::all_refs().into_iter().map(|(_, tip)| tip).collect(), kept: BTreeSet::new(), erasing: None, looked: 0, erased: 0, erased_bytes: 0 }
+            State { thaws, queue: store::all_refs().into_iter().map(|(_, tip)| tip).collect(), kept: BTreeSet::new(), unmarking: None, erasing: None, looked: 0, erased: 0, erased_bytes: 0 }
         });
         let done = match step(state, more) {
             Ok(done) => done,
@@ -137,7 +143,26 @@ fn step(state: &mut State, more: &mut dyn FnMut() -> bool) -> Result<bool, Strin
                 .map_err(|e| format!("{} {} is not read ({e}): nothing is erased while what it names is unknown", stored.object_type.as_str(), store::oid_hex(&oid)))?;
             state.queue.extend(names.into_iter().filter(|n| !state.kept.contains(n)));
         }
-        state.erasing = Some(None);
+        state.unmarking = Some(None);
+    }
+    // Every mark of an object not kept goes before any object does. The
+    // erasing goes by id, not by what names what: a sweep that stops
+    // part way (a thaw, an upgrade) has erased some of what a commit or
+    // a tree not kept reaches and not yet the commit or the tree, and
+    // its mark would say it is whole to the next push that names it.
+    while let Some(after) = state.unmarking {
+        if !more() {
+            return Ok(false);
+        }
+        let ids = store::mark_ids(after.as_ref(), ERASE_STEP);
+        let Some(last) = ids.last().copied() else {
+            state.unmarking = None;
+            state.erasing = Some(None);
+            break;
+        };
+        let gone: Vec<Oid> = ids.into_iter().filter(|oid| !state.kept.contains(oid)).collect();
+        store::unmark(&gone);
+        state.unmarking = Some(Some(last));
     }
     loop {
         if !more() {
@@ -239,6 +264,33 @@ mod tests {
         assert_eq!((out.kept, out.erased), (18, 1));
         assert!(crate::kv::get_bytes("transfer:digest").is_none(), "a digest of the store before the sweep is forgotten");
         assert!(store::export_object(&stray).is_none());
+
+        // A sweep that stops part way through its erasing leaves no mark
+        // on what is not kept: a commit whose file is erased and which
+        // is not yet erased itself is read by the next push that names
+        // it, and found to lack the file.
+        crate::transfer::unfreeze().unwrap();
+        let left = store::commit_file_for_tests("paged", "g", b"left, its file erased first", tip);
+        store::set_ref("paged", &store::head_target("paged").unwrap(), tip.unwrap()).unwrap();
+        let mut marked = Vec::new();
+        for (oid, object_type) in crate::pack::closure(&[left], &[tip.unwrap()]).unwrap() {
+            store::show_whole(&oid, object_type);
+            marked.push(oid);
+        }
+        assert_eq!(marked.len(), 3);
+        crate::transfer::freeze().unwrap();
+        let mut erased = 0;
+        while erased == 0 {
+            let mut left = 2;
+            erased = page(&mut || {
+                left -= 1;
+                left > 0
+            })
+            .unwrap()
+            .erased;
+        }
+        assert!(marked.iter().all(|oid| store::shown_whole(oid).is_none()), "no mark outlives the first object erased");
+        assert_eq!(sweep().erased, 3);
 
         // A walk under way when the store thaws is dropped: a push since
         // may have set a ref at what the walk did not meet.
