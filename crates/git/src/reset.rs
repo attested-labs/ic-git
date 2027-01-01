@@ -48,8 +48,13 @@ pub struct Reset {
 /// The first is of what every ref of every repo reaches once the branch
 /// is at `new`, which is the store's whole history: what is kept. The
 /// second is of the old tip's history, and stops wherever it meets the
-/// first: what it reads is what is withdrawn. A store whose history is
-/// more than one message reads is not reset by this.
+/// first: what it reads is what is withdrawn. Then every mark in the
+/// store is looked at, and a commit's or a tag's that the first walk did
+/// not meet is taken away (`store::marks_outside`): a commit no ref
+/// reaches, left by a deleted branch, may be a child of what is
+/// withdrawn, and its mark would let a push set a branch at it unread.
+/// A store whose history and marks are more than one message reads is
+/// not reset by this.
 ///
 /// Asked again once it is done, as the authority does when an answer is
 /// lost, it finds the branch at `new` and says so, with nothing
@@ -98,10 +103,18 @@ pub fn reset(repo: &str, new: &Oid, work: &mut store::Work) -> Result<Reset, Str
         }
     }
 
+    // The marks a withdrawal leaves wrong: of commits and tags no ref
+    // reaches, which may rest on what is withdrawn.
+    let stale = match gone.is_empty() {
+        true => Vec::new(),
+        false => store::marks_outside(&kept, work)?,
+    };
+
     store::set_ref(repo, &branch, *new)?;
     let withdrawn = gone.len() as u64;
     if withdrawn > 0 {
         store::withdraw(gone);
+        store::unmark(&stale);
         // A tip staged by an upload, or a walk of one under way, may
         // rest on what is withdrawn now: each is begun again.
         crate::upload::forget();
@@ -222,6 +235,11 @@ mod tests {
         for c in old {
             store::show_whole(&c, ObjectType::Commit);
         }
+        let branch = store::head_target("rests").unwrap();
+        let left = store::commit_file_for_tests("rests", "f", b"left by a deleted branch", Some(old[2]));
+        store::set_ref("rests", &branch, old[2]).unwrap();
+        store::show_whole(&left, ObjectType::Commit);
+        store::show_whole(&root, ObjectType::Commit);
         // A push checked before the reset and applied after it.
         let body = command(None, old[1], "refs/heads/kept-back");
         let request = receive::parse_request(&body).unwrap();
@@ -237,8 +255,15 @@ mod tests {
         assert!(report.contains("ng refs/heads/kept-back missing objects"), "{report}");
         assert_eq!(store::get_ref("rests", "refs/heads/kept-back"), None);
 
+        // A child of the old tip that no ref reaches, left by a branch
+        // since deleted: its mark went with the reset, and a branch set
+        // at it is read, and found to rest on what is not held.
+        let body = command(None, left, "refs/heads/left");
+        let report = String::from_utf8_lossy(&receive::apply("rests", receive::parse_request(&body).unwrap(), &body).report).to_string();
+        assert!(report.contains("ng refs/heads/left missing objects"), "{report}");
+        assert!(store::shown_whole(&left).is_none() && store::shown_whole(&root).is_some());
+
         // And on top of the new root a push goes on as before.
-        let branch = store::head_target("rests").unwrap();
         let next = store::commit_file_for_tests("rests", "f", b"after the reset", Some(root));
         assert_eq!(store::get_ref("rests", &branch), Some(next));
         assert!(crate::pack::closure(&[next], &[]).is_ok());

@@ -689,6 +689,40 @@ pub fn show_whole(oid: &Oid, object_type: ObjectType) {
     WHOLE.with(|w| w.borrow_mut().insert(*oid, mark));
 }
 
+/// The commits and tags that are marked and that `kept` does not hold:
+/// the marks a withdrawal may leave wrong (reset.rs). A mark on a commit
+/// says the store holds everything it reaches, and that stops being so
+/// for a commit no ref reaches whose history is withdrawn under it: one
+/// a deleted branch left, a child of the old tip. `kept` is what every
+/// ref reaches, whose marks stay right; any other commit's or tag's is
+/// taken away (`unmark`), and the next walk that meets it reads it. A
+/// tree's mark and a blob's are of no commit, and stay. Every mark in
+/// the store is looked at, `work` asked at each.
+pub fn marks_outside(kept: &std::collections::BTreeSet<Oid>, work: &mut Work) -> Result<Vec<Oid>, String> {
+    WHOLE.with(|w| {
+        let mut out = Vec::new();
+        for e in w.borrow().iter() {
+            work(0)?;
+            let code = e.value();
+            if (code == ObjectType::Commit as u8 || code == ObjectType::Tag as u8) && !kept.contains(e.key()) {
+                out.push(*e.key());
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Take these marks away (`marks_outside`): each object is read again
+/// by the next walk that meets it, which is always right.
+pub fn unmark(oids: &[Oid]) {
+    WHOLE.with(|w| {
+        let mut w = w.borrow_mut();
+        for oid in oids {
+            w.remove(oid);
+        }
+    });
+}
+
 /// A mark as main made one of a tree before trees were held to git's
 /// form (tests): the tree's type code, for a tree nobody checked.
 #[cfg(test)]

@@ -415,7 +415,8 @@ canister for. A commit another ref still reaches is kept, in this repo
 or in another (a repo that was pushed the same history holds it until
 it is reset too). And a commit that no ref reached before the reset
 either, left by a branch since deleted, is not on the walk and is not
-withdrawn.
+withdrawn; a branch set at such a commit again is read through, and is
+refused where it rests on one that is.
 
 Who may: the owner, and no operator in the owner's place, which is the
 one repo call an operator's hand does not reach; a repo with no owner
