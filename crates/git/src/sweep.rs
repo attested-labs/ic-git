@@ -38,7 +38,11 @@ use std::collections::BTreeSet;
 
 /// How many ids a step of the second part looks at before it asks
 /// whether to go on.
+#[cfg(not(test))]
 const ERASE_STEP: usize = 512;
+/// In a test, few enough that each part spans pages.
+#[cfg(test)]
+const ERASE_STEP: usize = 2;
 
 struct State {
     /// `transfer::thaws` when the walk began.
@@ -121,7 +125,7 @@ pub fn forget() {
 }
 
 fn step(state: &mut State, more: &mut dyn FnMut() -> bool) -> Result<bool, String> {
-    if state.erasing.is_none() {
+    if state.unmarking.is_none() && state.erasing.is_none() {
         while let Some(oid) = state.queue.pop() {
             if state.kept.contains(&oid) {
                 continue;
@@ -244,6 +248,10 @@ mod tests {
             tip = Some(store::commit_file_for_tests("paged", "f", format!("paged {i}").as_bytes(), tip));
         }
         let stray = store::put_object(ObjectType::Blob, b"a stray file");
+        // Marks enough that going through them spans pages too.
+        for (oid, object_type) in crate::pack::closure(&[tip.unwrap()], &[]).unwrap() {
+            store::show_whole(&oid, object_type);
+        }
         crate::transfer::freeze().unwrap();
         crate::transfer::digest_step().unwrap();
         assert!(crate::kv::get_bytes("transfer:digest").is_some());
