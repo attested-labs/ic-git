@@ -380,6 +380,15 @@ pub fn describe(method: &str, arg: &[u8]) -> Option<Result<String, Icrc21Error>>
                  then what it cost, with ic-git's markup, is taken."
             )
         }),
+        "reset_history" => repo_args::<(String, String)>(arg, m).and_then(|(repo, commit)| {
+            let commit = whole_commit(m, &commit)?;
+            Ok(format!(
+                "REPLACE THE HISTORY of \"{repo}\": set its deploy branch to commit {commit}, \
+                 which does not have to descend from the branch as it is. Every commit only the \
+                 old branch reached is WITHDRAWN: this canister gives it to no one from then on, \
+                 by any name or id, and takes it in no push. This is not undone."
+            ))
+        }),
         "set_site" => repo_args::<(String, String)>(arg, m).and_then(|(repo, root)| {
             shown_path(m, "a site's root", &root)?;
             // As the git side keeps it: without the slashes around it.
@@ -563,6 +572,7 @@ mod tests {
             ("set_deploy_mode", encode_args(("ic-vote", "reinstall")).unwrap(), &["REINSTALL", "WIPE ALL STATE"]),
             ("set_deploy_mode", encode_args(("ic-vote", "upgrade")).unwrap(), &["keeps its state"]),
             ("deploy_now", encode_args(("ic-vote",)).unwrap(), &["now, without a push", "newest approved commit", "NEW contract", "charged to your ic-git balance", "held from your gas balance"]),
+            ("reset_history", encode_args(("ic-vote", "ab".repeat(20))).unwrap(), &["REPLACE THE HISTORY of \"ic-vote\"", "abababababababababababababababababababab", "WITHDRAWN", "not undone"]),
             ("set_site", encode_args(("ic-vote", "site")).unwrap(), &["site/", "/site/ic-vote/"]),
             ("set_site", encode_args(("ic-vote", "")).unwrap(), &["repository root"]),
             ("set_site_domains", encode_args(("ic-vote", vec!["Vote.Example.", "www.vote.example"])).unwrap(), &["https://vote.example/, https://www.vote.example/", "as well as at /site/ic-vote/", "boundary nodes", "TXT record at _ic-git.<domain> that reads \"ic-vote\"", "another site here holds moves to this one", "lookups are charged"]),
@@ -756,6 +766,7 @@ mod tests {
                     ("set_wasm_deploy", encode_args((name, "app", "app.wasm")).unwrap()),
                     ("set_deploy_mode", encode_args((name, "upgrade")).unwrap()),
                     ("deploy_now", encode_args((name,)).unwrap()),
+                    ("reset_history", encode_args((name, "ab".repeat(20))).unwrap()),
                     ("set_site", encode_args((name, "site")).unwrap()),
                     ("set_site_domains", encode_args((name, Vec::<String>::new())).unwrap()),
                     ("set_site_host", encode_args((name, true)).unwrap()),

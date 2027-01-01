@@ -1042,6 +1042,17 @@ async fn set_site(repo: String, root: String) -> Result<(), String> {
     tenancy::set_site(&repo, &caller(), operator(), root).await
 }
 
+/// Replace a repo's history (docs/TENANCY.md, "Replacing a repo's
+/// history"): the deploy branch is set to `commit`, which another branch
+/// of the repo holds, and the commits left behind are read by no one from
+/// then on. The owner alone, or an operator for a repo with no owner;
+/// refused while the repo requires votes or is governed. The answer is
+/// how many commits were withdrawn (`tenancy::reset_history`).
+#[ic_cdk::update]
+async fn reset_history(repo: String, commit: String) -> Result<u64, String> {
+    tenancy::reset_history(&repo, &caller(), operator(), &commit).await
+}
+
 /// Name the site's own domains (docs/TENANCY.md, "Custom domains"): the
 /// git canister serves a request whose Host is one of them as the site
 /// from its root, and lists them at /.well-known/ic-domains for the

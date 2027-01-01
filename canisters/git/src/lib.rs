@@ -280,6 +280,15 @@ async fn has_commit(m: wire::HasCommit) -> bool {
     }
 }
 
+/// `GitSide::reset_history`.
+#[ic_cdk::update(guard = "from_authority")]
+async fn reset_history(m: wire::ResetHistory) -> Result<u64, String> {
+    match Oid::try_from(m.commit.as_slice()) {
+        Ok(commit) => answered(GIT.reset_history(&m.repo, &commit).await),
+        Err(_) => Err("a commit id is 20 bytes".into()),
+    }
+}
+
 /// `GitSide::standings`.
 #[ic_cdk::update(guard = "from_authority")]
 async fn standings(m: wire::Standings) -> Vec<Standing> {

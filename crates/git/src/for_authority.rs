@@ -211,6 +211,21 @@ impl GitSide for Git {
         ready(Ok(crate::graph::commit_of(repo, oid, crate::graph::COMMIT_OF_WALK)))
     }
 
+    /// The reset (reset.rs), within what one message reads, and then
+    /// what a push that moved the deploy branch is followed by: the
+    /// site's pages and its host's copy are of the new tip
+    /// (`site::advance`). No deploy is begun: the owner asks for one
+    /// (`deploy_now`), or pushes.
+    fn reset_history<'a>(&'a self, repo: &'a str, commit: &'a Oid) -> Fut<'a, Reply<Result<u64, String>>> {
+        let mut within = |_| Ok(());
+        let mut meter = crate::pack::Meter::new(&mut within);
+        let done = crate::reset::reset(repo, commit, &mut |n| meter.work(n, 0).map_err(|_| crate::reset::TOO_MUCH.to_string()));
+        if matches!(&done, Ok(r) if r.old.is_some()) {
+            crate::site::advance(repo);
+        }
+        ready(Ok(done.map(|r| r.withdrawn)))
+    }
+
     fn standings<'a>(&'a self, repo: &'a str, keys: Vec<String>) -> Fut<'a, Reply<Vec<Standing>>> {
         ready(Ok(crate::graph::standings(repo, &keys)))
     }

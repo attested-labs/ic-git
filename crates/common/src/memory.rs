@@ -25,6 +25,8 @@ pub const MEM_DEPLOY_JOBS: MemoryId = MemoryId::new(9);
 pub const MEM_OUTBOX: MemoryId = MemoryId::new(10);
 /// The git side's objects shown whole (store.rs `WHOLE`).
 pub const MEM_WHOLE: MemoryId = MemoryId::new(11);
+/// The git side's withdrawn commits (store.rs `WITHDRAWN`).
+pub const MEM_WITHDRAWN: MemoryId = MemoryId::new(12);
 
 thread_local! {
     static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =

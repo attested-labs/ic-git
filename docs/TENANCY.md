@@ -388,6 +388,52 @@ canister imports no more once it has thawed after an import
 (docs/CANISTER_SPLIT.md, step 13); a ref moves by a push, or by a voted
 upgrade, which is public.
 
+One call moves the deploy branch another way, and it is the owner's:
+`reset_history(repo, commit)` on the authority sets the branch to a
+commit that need not descend from it, one already pushed to another
+branch of the repo. It is how a repo's history is replaced: begun again
+from one commit, under other terms, or without something that should
+never have been pushed. Moving the branch would not be enough for that.
+The objects are one store for every repo, and any of them is given to
+whoever names its id (the `get_object` query, a fetch that asks for it,
+`/api/<repo>/commit/<id>`), so a history no ref reaches is still read by
+anyone who holds an id from it, and every record made of a commit holds
+one. So the reset withdraws what it leaves behind: each commit the old
+tip reached that no ref of any repo reaches afterwards is marked
+withdrawn, and the canister gives a withdrawn commit to no one, by any
+route, and takes it in no push, to this repo or another. The answer is
+how many were withdrawn. This is not undone.
+
+What it does not do, said plainly. Nothing is deleted: the bytes stay
+in the store, where an operator's export reads them, since what is
+known whole in the store rests on nothing leaving it. No tree and no
+file is withdrawn, only commits: the new history shares what it shares,
+and the id of a tree it does not share is learned from a withdrawn
+commit or from the bytes themselves, which whoever has them needs no
+canister for. A commit another ref still reaches is kept, in this repo
+(a branch or a tag left on the old history: delete it first, by a push)
+or in another (a repo that was pushed the same history holds it until
+it is reset too). And a commit that no ref reached before the reset
+either, left by a branch since deleted, is not on the walk and is not
+withdrawn.
+
+Who may: the owner, and no operator in the owner's place, which is the
+one repo call an operator's hand does not reach; a repo with no owner
+(the canister's own) is an operator's. Not while the repo requires
+votes or is governed: voters approved commits of that history, and the
+site and the app follow their approvals along the branch. A wallet
+shows the call for what it is (`REPLACE THE HISTORY ... WITHDRAWN`).
+Nothing is charged. The walk is of every ref's history in the store,
+within one message; a store too large for that refuses the reset
+whole. Afterwards the site is the new tip's, a site host is sent the
+new copy, and no deploy is begun: `deploy_now`, or the next push. Open
+pull requests stay open and compare as sharing no history. Records on
+chain that name a withdrawn commit name one the canister no longer
+gives out, and `tools/verify.mjs` fails on them until the record is
+published again at a commit of the new history.
+
+    dfx canister --network ic call <authority> reset_history '("<repo>", "<commit>")'
+
 A commit is read as git reads it, and only so: its tree on its first
 line, its parents on the lines right after it (crates/types/src/
 commit.rs, which every reader here goes through, the proof checker on

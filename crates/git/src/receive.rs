@@ -389,7 +389,7 @@ fn read_and_check(repo: &str, request: &Request, body: &[u8], meter: &mut pack::
     let pack_bytes = body.get(request.pack_start..).unwrap_or(&[]);
     if let Some(op) = &request.op {
         let done = upload::prepare(repo, op, pack_bytes, meter)?;
-        return Ok(Checked { pack: None, verdicts: Vec::new(), whole: Vec::new(), job: 0, instructions: meter.instructions(), op: Some(done) });
+        return Ok(Checked { pack: None, verdicts: Vec::new(), whole: Vec::new(), job: 0, instructions: meter.instructions(), op: Some(done), withdrawals: store::withdrawals() });
     }
     let pack = match pack_bytes.is_empty() {
         true => None,
@@ -411,7 +411,7 @@ fn read_and_check(repo: &str, request: &Request, body: &[u8], meter: &mut pack::
         Some(tip) => jobs::carried_bytes(repo, &tip, |oid| objects.get(oid), &mut work)?,
         None => 0,
     };
-    Ok(Checked { pack, verdicts, whole, job, instructions: meter.instructions(), op: None })
+    Ok(Checked { pack, verdicts, whole, job, instructions: meter.instructions(), op: None, withdrawals: store::withdrawals() })
 }
 
 /// A push read and checked (`prepare`), to be charged and then applied
@@ -429,6 +429,8 @@ pub struct Checked {
     instructions: u64,
     /// An upload's request, read (upload.rs).
     op: Option<upload::Done>,
+    /// `store::withdrawals` when the push was checked.
+    withdrawals: u64,
 }
 
 impl Checked {
@@ -488,6 +490,13 @@ pub fn read_cycles(instructions: u64) -> u64 {
 /// (pack::show_whole), a write an object, bounded by the message's
 /// instructions and not charged for.
 pub fn handle(repo: &str, request: Request, checked: Checked) -> Outcome {
+    // Commits were withdrawn while the push's charge was awaited
+    // (reset.rs): what its checks found whole may rest on one of them,
+    // and nothing of it is stored or applied. It is charged, as a push
+    // out of date is.
+    if checked.withdrawals != store::withdrawals() {
+        return Outcome { report: refuse(&Ok(request), "history was withdrawn from this canister while the push waited: push again"), deploy_commit: None };
+    }
     let mut report = Vec::new();
     let mut deploy_commit = None;
     let commands = request.commands;
@@ -1246,6 +1255,43 @@ mod tests {
         root.push(("40000", "assets", assets));
         root.push(("100644", "index.html", made.blob(page.as_bytes())));
         (made.tree(&root), bytes)
+    }
+
+    /// History replaced (reset.rs) is not put back by a push that brings
+    /// its commits again, under the repo or under another.
+    #[test]
+    fn a_push_that_brings_a_withdrawn_commit_again_is_refused() {
+        store::create_repo("again").unwrap();
+        store::create_repo("elsewhere").unwrap();
+        let branch = store::head_target("again").unwrap();
+        let mut made = Made::default();
+        let b = made.blob(b"one\n");
+        let t1 = made.tree(&[("100644", "f", b)]);
+        let c1 = made.commit(&t1, None, "one");
+        let b = made.blob(b"two\n");
+        let t2 = made.tree(&[("100644", "f", b)]);
+        let c2 = made.commit(&t2, Some(&c1), "two");
+        let (report, _) = made.push("again", &[(None, c2, &branch)], &made.reach(&c2));
+        assert!(report.contains(&format!("ok {branch}")), "{report}");
+        let b = made.blob(b"new terms\n");
+        let t0 = made.tree(&[("100644", "LICENSE", b)]);
+        let root = made.commit(&t0, None, "a new start");
+        let (report, _) = made.push("again", &[(None, root, "refs/heads/fresh")], &made.reach(&root));
+        assert!(report.contains("ok refs/heads/fresh"), "{report}");
+        assert_eq!(crate::reset::reset("again", &root, &mut |_| Ok(())).unwrap().withdrawn, 2);
+
+        // The old history, objects and all, to a branch of the repo and
+        // to another repo; and a new commit made on top of it.
+        let b = made.blob(b"three\n");
+        let t3 = made.tree(&[("100644", "f", b)]);
+        let c3 = made.commit(&t3, Some(&c2), "three");
+        for (repo, tip) in [("again", c2), ("elsewhere", c2), ("elsewhere", c3)] {
+            let (report, _) = made.push(repo, &[(None, tip, "refs/heads/back")], &made.reach(&tip));
+            assert!(report.contains("ng refs/heads/back") && report.contains("was withdrawn"), "{report}");
+            assert_eq!(store::get_ref(repo, "refs/heads/back"), None);
+        }
+        assert!(store::get_object(&c1).is_none() && store::get_object(&c2).is_none());
+        assert!(pack::closure(&[c3], &[]).is_err(), "what came with a refused push reaches nothing withdrawn");
     }
 
     fn all_marked(made: &Made, tip: &Oid) -> bool {

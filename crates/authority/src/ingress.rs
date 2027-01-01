@@ -130,6 +130,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("deploy_now", MEMBER),
     ("set_evm_deploy", MEMBER),
     ("set_site", MEMBER),
+    ("reset_history", MEMBER),
     ("set_site_domains", MEMBER),
     ("set_site_host", MEMBER),
     ("evm_registry_publish", MEMBER),

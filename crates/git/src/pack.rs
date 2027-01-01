@@ -203,6 +203,12 @@ fn reachable_in(
             continue;
         };
         work(stored.zlib().len())?;
+        // A withdrawn commit the store answers for is not met here (it
+        // is not held, to a reader); this one is in the push's pack, and
+        // is not taken again.
+        if stored.object_type == ObjectType::Commit && store::withdrawn(&oid) {
+            return Ok(Err(withdrawn(&oid)));
+        }
         visited.insert(oid);
         out.push((oid, stored.object_type));
         if stored.object_type != ObjectType::Blob {
@@ -227,6 +233,12 @@ fn reachable_in(
 /// writes a directory afresh when anything in it changes.
 pub(crate) fn unformed(oid: &Oid, why: &str) -> String {
     format!("tree {}: {why}; it was stored before trees were held to git's form, and no new commit may rest on it: commit its directory written afresh", store::oid_hex(oid))
+}
+
+/// Why a push that brings a withdrawn commit is refused
+/// (`store::withdrawn`).
+pub(crate) fn withdrawn(oid: &Oid) -> String {
+    format!("commit {} was withdrawn when its repo's history was replaced, and is not taken again", store::oid_hex(oid))
 }
 
 /// Objects to pack: everything reachable from `wants` minus everything

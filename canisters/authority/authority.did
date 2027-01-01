@@ -614,6 +614,10 @@ service : {
   // F0: verifiable frontend serving (GET /site/<repo>/<path> on the git
   // canister, which keeps the config this sends it)
   set_site : (text, text) -> (Result);
+  // the owner's (an operator's for a repo with no owner): the deploy
+  // branch set to a commit another branch holds, the commits left behind
+  // read by no one from then on; how many those were
+  reset_history : (text, text) -> (ResultNat64);
   // a name the list adds needs its DNS proof; one a site of another
   // account holds, or under a domain one holds, is refused whatever the
   // proof (docs/TENANCY.md, "Whose a held domain is")

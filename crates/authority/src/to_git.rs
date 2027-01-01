@@ -150,6 +150,11 @@ pub async fn has_commit(repo: &str, oid: &Oid) -> Reply<bool> {
     via!(has_commit(repo, oid))
 }
 
+/// Replace the repo's history (`GitSide::reset_history`).
+pub async fn reset_history(repo: &str, commit: &Oid) -> Reply<Result<u64, String>> {
+    via!(reset_history(repo, commit))
+}
+
 /// Where each commit stands in the repo, by its ballot key.
 pub async fn standings(repo: &str, keys: Vec<String>) -> Reply<Vec<Standing>> {
     via!(standings(repo, keys))
@@ -333,6 +338,10 @@ pub(crate) mod flaky {
 
         fn has_commit<'a>(&'a self, repo: &'a str, oid: &'a Oid) -> Fut<'a, Reply<bool>> {
             self.go("has_commit", move || self.real.has_commit(repo, oid), None)
+        }
+
+        fn reset_history<'a>(&'a self, repo: &'a str, commit: &'a Oid) -> Fut<'a, Reply<Result<u64, String>>> {
+            self.go("reset_history", move || self.real.reset_history(repo, commit), Some(Err("refused by the git side".into())))
         }
 
         fn standings<'a>(&'a self, repo: &'a str, keys: Vec<String>) -> Fut<'a, Reply<Vec<Standing>>> {

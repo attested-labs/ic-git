@@ -343,6 +343,14 @@ pub trait GitSide {
     /// blob or tree, and any other repo's commit.
     fn has_commit<'a>(&'a self, repo: &'a str, oid: &'a Oid) -> Fut<'a, Reply<bool>>;
 
+    /// Replace the repo's history: set its deploy branch to `commit`, a
+    /// commit another of its refs reaches, and withdraw the commits only
+    /// the old tip reached, which are read by no one from then on. How
+    /// many were withdrawn. Who may ask is the authority's to say; the
+    /// git side refuses a repo whose site follows votes. Asked again
+    /// once done, as after a lost answer, it is `Ok(0)`.
+    fn reset_history<'a>(&'a self, repo: &'a str, commit: &'a Oid) -> Fut<'a, Reply<Result<u64, String>>>;
+
     /// Where each of these commits stands in the repo, in the order asked,
     /// by the key its ballots are stored under (the approved set's keys).
     /// The authority asks when the list of commits it counts ballots for

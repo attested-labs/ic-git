@@ -208,13 +208,17 @@ pub enum Kind {
     Labels,
     /// META "site:<repo>" -> the site config.
     Sites,
+    /// The 20 bytes of a withdrawn commit's oid -> nothing
+    /// (`store::withdrawn`): a store that is moved gives its withdrawn
+    /// commits to no one where it arrives either.
+    Withdrawn,
 }
 
 /// Entries of one kind as a page carries them: key and value bytes.
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 impl Kind {
-    const ALL: [Kind; 6] = [Kind::Repos, Kind::Refs, Kind::Objects, Kind::Tokens, Kind::Labels, Kind::Sites];
+    const ALL: [Kind; 7] = [Kind::Repos, Kind::Refs, Kind::Objects, Kind::Tokens, Kind::Labels, Kind::Sites, Kind::Withdrawn];
 
     fn next(self) -> Option<Kind> {
         Kind::ALL.iter().skip_while(|k| **k != self).nth(1).copied()
@@ -232,7 +236,14 @@ impl Kind {
     /// A page of this kind's records after `after` (a key of this kind, as
     /// a cursor carries it), within `budget`.
     fn page(self, after: Option<&[u8]>, budget: usize) -> Result<Entries, String> {
-        // Every kind but objects is keyed by text.
+        // Every kind but objects and withdrawn commits is keyed by text.
+        // Blob<20> takes anything shorter too, so an oid's length is
+        // checked here.
+        let oid = || match after {
+            Some(a) if a.len() == 20 => Ok(Some(ic_git_types::oid::Oid::try_from(a).unwrap())),
+            Some(_) => Err("the cursor is not an oid".to_string()),
+            None => Ok(None),
+        };
         let text = || {
             after
                 .map(|b| String::from_utf8(b.to_vec()).map_err(|_| "the cursor is not a key of this kind".to_string()))
@@ -247,19 +258,14 @@ impl Kind {
                 .into_iter()
                 .map(|(k, v)| (k.into_bytes(), v.as_slice().to_vec()))
                 .collect(),
-            Kind::Objects => {
-                // Blob<20> takes anything shorter too, so the length is
-                // checked here.
-                let after = match after {
-                    Some(a) if a.len() == 20 => Some(ic_git_types::oid::Oid::try_from(a).unwrap()),
-                    Some(_) => return Err("the cursor is not an oid".to_string()),
-                    None => None,
-                };
-                store::export_objects(after.as_ref(), budget)
-                    .into_iter()
-                    .map(|(k, v)| (k.as_slice().to_vec(), v))
-                    .collect()
-            }
+            Kind::Objects => store::export_objects(oid()?.as_ref(), budget)
+                .into_iter()
+                .map(|(k, v)| (k.as_slice().to_vec(), v))
+                .collect(),
+            Kind::Withdrawn => store::export_withdrawn(oid()?.as_ref(), budget)
+                .into_iter()
+                .map(|k| (k.as_slice().to_vec(), Vec::new()))
+                .collect(),
             Kind::Tokens => store::export_tokens(text()?.as_ref(), budget)
                 .into_iter()
                 .map(|(k, v)| (k.into_bytes(), v.into_bytes()))
@@ -429,6 +435,11 @@ fn apply(r: &Record) -> Result<(), String> {
         }
         Kind::Tokens => {
             tokens::import_record(&text(&r.key)?, text(&r.value)?);
+            Ok(())
+        }
+        Kind::Withdrawn => {
+            let oid = ic_git_types::oid::Oid::try_from(r.key.as_slice()).ok().filter(|o| o.as_slice().len() == 20);
+            store::withdraw([oid.ok_or("a withdrawn commit's key is an oid of 20 bytes")?]);
             Ok(())
         }
         Kind::Labels | Kind::Sites => {
