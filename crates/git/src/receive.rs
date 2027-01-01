@@ -252,8 +252,9 @@ fn still_applies(repo: &str, cmd: &Command, current: Option<Oid>) -> Result<(), 
 /// A command's verdict, before the push is charged: `Ok(Err)` names why
 /// it is refused, and `Err` is `work` stopping the walk, which refuses
 /// the whole push. A verdict holds when the command is applied, if its
-/// ref has not moved since (`still_applies`): what it found in the store
-/// stays there, since nothing is ever taken out of it.
+/// ref has not moved since (`still_applies`) and nothing was erased
+/// since (`store::erasures`, which `handle` asks): what it found in the
+/// store is there still.
 ///
 /// The meter is asked at every command, before anything is read for it.
 /// Until 2026-12 a command whose tip an earlier one had walked never
@@ -389,7 +390,7 @@ fn read_and_check(repo: &str, request: &Request, body: &[u8], meter: &mut pack::
     let pack_bytes = body.get(request.pack_start..).unwrap_or(&[]);
     if let Some(op) = &request.op {
         let done = upload::prepare(repo, op, pack_bytes, meter)?;
-        return Ok(Checked { pack: None, verdicts: Vec::new(), whole: Vec::new(), job: 0, instructions: meter.instructions(), op: Some(done), withdrawals: store::withdrawals() });
+        return Ok(Checked { pack: None, verdicts: Vec::new(), whole: Vec::new(), job: 0, instructions: meter.instructions(), op: Some(done), erasures: store::erasures() });
     }
     let pack = match pack_bytes.is_empty() {
         true => None,
@@ -411,7 +412,7 @@ fn read_and_check(repo: &str, request: &Request, body: &[u8], meter: &mut pack::
         Some(tip) => jobs::carried_bytes(repo, &tip, |oid| objects.get(oid), &mut work)?,
         None => 0,
     };
-    Ok(Checked { pack, verdicts, whole, job, instructions: meter.instructions(), op: None, withdrawals: store::withdrawals() })
+    Ok(Checked { pack, verdicts, whole, job, instructions: meter.instructions(), op: None, erasures: store::erasures() })
 }
 
 /// A push read and checked (`prepare`), to be charged and then applied
@@ -429,8 +430,8 @@ pub struct Checked {
     instructions: u64,
     /// An upload's request, read (upload.rs).
     op: Option<upload::Done>,
-    /// `store::withdrawals` when the push was checked.
-    withdrawals: u64,
+    /// `store::erasures` when the push was checked.
+    erasures: u64,
 }
 
 impl Checked {
@@ -490,12 +491,13 @@ pub fn read_cycles(instructions: u64) -> u64 {
 /// (pack::show_whole), a write an object, bounded by the message's
 /// instructions and not charged for.
 pub fn handle(repo: &str, request: Request, checked: Checked) -> Outcome {
-    // Commits were withdrawn while the push's charge was awaited
-    // (reset.rs): what its checks found whole may rest on one of them,
-    // and nothing of it is stored or applied. It is charged, as a push
+    // Objects were erased while the push's charge was awaited, by a
+    // history replaced (reset.rs) or a sweep (sweep.rs): what its checks
+    // found whole may rest on one of them, and nothing of it is stored
+    // or applied. It is charged, as a push
     // out of date is.
-    if checked.withdrawals != store::withdrawals() {
-        return Outcome { report: refuse(&Ok(request), "history was withdrawn from this canister while the push waited: push again"), deploy_commit: None };
+    if checked.erasures != store::erasures() {
+        return Outcome { report: refuse(&Ok(request), "objects were erased from this canister while the push waited: push again"), deploy_commit: None };
     }
     let mut report = Vec::new();
     let mut deploy_commit = None;

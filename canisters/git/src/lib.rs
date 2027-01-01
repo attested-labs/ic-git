@@ -10,7 +10,7 @@
 use ic_git_common::httpjson::git_response;
 use ic_git_common::{clock, httpjson, ingress, kv};
 // The git side (crates/git).
-use ic_git_git::{api, certify, for_authority, jobs, mirror, outbox, pack, peer, pulls, receive, signed_push, site, smart_http, store, to_authority, tokens, transfer};
+use ic_git_git::{api, certify, for_authority, jobs, mirror, outbox, pack, peer, pulls, receive, signed_push, site, smart_http, store, sweep, to_authority, tokens, transfer};
 use ic_git_git::mirror::Charged;
 use ic_git_types::authority_side::{Event, Published};
 use ic_git_types::git_side::{GitSide, Standing};
@@ -846,6 +846,15 @@ fn unformed_trees(after: Option<String>) -> Result<store::Unformed, String> {
     let after = after.map(|a| store::parse_oid(&a)).transpose()?;
     let mut more = || ic_cdk::api::instruction_counter() < store::RESTREAM_INSTRUCTIONS;
     Ok(store::unformed_page(after.as_ref(), store::RESTREAM_PAGE, &mut more))
+}
+
+/// One page of the sweep (operators; ic_git_git::sweep): every object no
+/// ref of any repo reaches is erased. Of a frozen store: `freeze`, this
+/// until it answers `done`, then `unfreeze`.
+#[ic_cdk::update(guard = "is_admin")]
+fn sweep_objects() -> Result<sweep::Swept, String> {
+    let mut more = || ic_cdk::api::instruction_counter() < store::RESTREAM_INSTRUCTIONS;
+    sweep::page(&mut more)
 }
 
 // --- the move to the git canister (docs/CANISTER_SPLIT.md, step 13) ---------

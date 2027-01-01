@@ -404,13 +404,12 @@ withdrawn, and the canister gives a withdrawn commit to no one, by any
 route, and takes it in no push, to this repo or another. The answer is
 how many were withdrawn. This is not undone.
 
-What it does not do, said plainly. Nothing is deleted: the bytes stay
-in the store, where an operator's export reads them, since what is
-known whole in the store rests on nothing leaving it. No tree and no
-file is withdrawn, only commits: the new history shares what it shares,
-and the id of a tree it does not share is learned from a withdrawn
-commit or from the bytes themselves, which whoever has them needs no
-canister for. A commit another ref still reaches is kept, in this repo
+A withdrawn commit is erased: its bytes are gone from the store, and
+its id is kept so that it is not held again. The reset erases no tree
+and no file: the new history shares what it shares, and the id of one
+it does not share is learned from a withdrawn commit or from the bytes
+themselves, which whoever has them needs no canister for. Those are
+erased by a sweep of the store (below). A commit another ref still reaches is kept, in this repo
 (a branch or a tag left on the old history: delete it first, by a push)
 or in another (a repo that was pushed the same history holds it until
 it is reset too). And a commit that no ref reached before the reset
@@ -434,6 +433,27 @@ gives out, and `tools/verify.mjs` fails on them until the record is
 published again at a commit of the new history.
 
     dfx canister --network ic call <authority> reset_history '("<repo>", "<commit>")'
+
+A sweep erases everything in the store that no ref of any repo reaches
+(`sweep_objects` on the git canister, an operator's; crates/git/src/
+sweep.rs): the trees and files a replaced history left, what a deleted
+branch or tag held, what an upload stored and never landed. It is the
+one thing that takes objects out of the store, and it can take nothing
+a repo has: it first walks from every ref of every repo to everything a
+clone of it would be sent, and only then goes through the store and
+erases what that walk did not meet, each object's mark with it. It runs
+on a frozen store, so that nothing lands between the two parts: pushes
+and uploads are refused while it runs (minutes), reads and sites go on.
+A page a call, until it answers `done`; a thaw or an upgrade before
+then drops the walk, and the next call begins again. Afterwards a
+commit only a deleted branch or a closed pull request held is gone, as
+after `git gc`, and a link to one answers that there is no such object.
+A repo's `storage_bytes`, and the rent counted on it, is of what was
+pushed and does not go down.
+
+    dfx canister --network ic call <git> freeze
+    dfx canister --network ic call <git> sweep_objects
+    dfx canister --network ic call <git> unfreeze
 
 A commit is read as git reads it, and only so: its tree on its first
 line, its parents on the lines right after it (crates/types/src/
@@ -1068,7 +1088,7 @@ read). Uploads to such a repo wait on a certificate for them.
 A push's connectivity check reads what the push brings and what it
 changes, and stops at what an earlier walk showed whole (store.rs
 `shown_whole`, a stable map of marks, of the store and not of a repo,
-since nothing is ever taken out of the store): a commit and its
+since nothing a ref reaches is taken out of the store): a commit and its
 history, a directory the push left as it was, a file it left as it was.
 The marks are made of objects the store holds, never of ones a push
 only carries: for the commits and tags the refs reach, as a push's

@@ -97,6 +97,27 @@ pub const MAX_RECORD: usize = 3 << 19;
 
 // --- the freeze --------------------------------------------------------------
 
+thread_local! {
+    /// Counts the thaws since this module was installed (`thaws`).
+    static THAWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the store has thawed since this module was installed:
+/// a walk of the frozen store that spans calls (sweep.rs) is of one
+/// freeze, and is dropped when the count has moved.
+pub fn thaws() -> u64 {
+    THAWS.with(|t| t.get())
+}
+
+/// Refused while an import runs here: it writes the store, frozen as it
+/// is.
+pub fn check_no_import() -> Result<(), String> {
+    match import_running() {
+        true => Err("an import is running: it writes the store".to_string()),
+        false => Ok(()),
+    }
+}
+
 pub fn frozen() -> bool {
     kv::get_json::<bool>(FROZEN_KEY).unwrap_or(false)
 }
@@ -135,6 +156,7 @@ pub fn unfreeze() -> Result<(), String> {
     }
     kv::remove(FROZEN_KEY);
     kv::remove(DIGEST_KEY);
+    THAWS.with(|t| t.set(t.get() + 1));
     close_import_if_thawed();
     Ok(())
 }
