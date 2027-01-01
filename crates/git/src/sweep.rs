@@ -141,6 +141,13 @@ fn step(state: &mut State, more: &mut dyn FnMut() -> bool) -> Result<bool, Strin
             if stored.object_type == ObjectType::Blob {
                 continue;
             }
+            // One stored before an object had a most it may be is not
+            // inflated: it may take more than a message holds, at every
+            // call (as `store::restream_page` leaves it). What it names
+            // is then unknown, and the sweep stops with nothing erased.
+            if stored.size as u64 > crate::pack::MAX_OBJECT {
+                return Err(format!("{} {} is {} bytes, more than an object may be, and is not read: nothing is erased while what it names is unknown", stored.object_type.as_str(), store::oid_hex(&oid), stored.size));
+            }
             let names = stored
                 .content_metered(&mut |_| Ok(()))
                 .and_then(|content| crate::pack::children_as_stored(stored.object_type, &content))
