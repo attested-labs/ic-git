@@ -2691,6 +2691,42 @@ pub async fn set_site(repo: &str, who: &Principal, operator: bool, root: String)
     }
 }
 
+/// Replace the repo's history (docs/TENANCY.md, "Replacing a repo's
+/// history"): its deploy branch is set to `commit_hex`, a commit another
+/// of its branches holds, and the commits only the old tip reached are
+/// withdrawn, read by no one from then on (git side, reset.rs). How many
+/// were withdrawn.
+///
+/// The owner's alone. An operator is not the owner here, as it is for a
+/// repo's settings: what a repo holds is moved by a push and by this,
+/// and neither is an operator's hand. A repo with no owner, one of the
+/// canister's own, is an operator's. Refused while the repo requires
+/// votes or is governed: voters approved commits of the history, and it
+/// is not taken from under them.
+///
+/// Nothing is charged: it is two walks of commits within one message,
+/// and no repo's owner makes many. A reset the git side made and whose
+/// answer was lost is found made when asked again.
+pub async fn reset_history(repo: &str, who: &Principal, operator: bool, commit_hex: &str) -> Result<u64, String> {
+    let m = existing(repo)?;
+    match m.owner {
+        Some(owner) if owner != *who => return Err(format!("{who} does not own repo {repo}: its history is its owner's to replace, and no operator's")),
+        None if !operator => return Err(format!("repo {repo} has no owner: its history is an operator's to replace")),
+        _ => {}
+    }
+    if m.governed {
+        return Err("repo is governed: its history is not replaced".into());
+    }
+    if m.required_votes > 0 {
+        return Err(format!("repo {repo} requires votes on its commits: its history is not replaced while any are required"));
+    }
+    let oid = parse_oid(commit_hex)?;
+    match crate::to_git::reset_history(repo, &oid).await {
+        Ok(done) => done,
+        Err(f) => Err(format!("the git side did not answer ({f}); ask again: a reset it made is found made")),
+    }
+}
+
 /// Turn the repo's site host on or off (docs/LARGE_SITES.md, section 1;
 /// docs/TENANCY.md, "Site hosts"): a canister of the site alone, at an
 /// origin of its own, which the git side creates, fills with the site it
@@ -5758,6 +5794,51 @@ mod tests {
 
     /// A ballot counts only once the git side has said it holds the commit:
     /// one it does not answer for is not cast, and the voter asks again.
+    /// A repo's history is replaced by its owner and no one else, an
+    /// operator for a repo with no owner, and not while commits of it
+    /// are voted on.
+    #[test]
+    fn a_history_is_replaced_by_the_owner_of_a_repo_that_takes_no_votes() {
+        let reset = |repo: &str, who: &Principal, operator: bool, commit: &Oid| run(reset_history(repo, who, operator, &store::oid_hex(commit)));
+        let (alice, bob) = (p(61), p(62));
+        credit(&alice, 10_000_000_000);
+        create_repo("t-reset", &alice, false).unwrap();
+        let root = store::commit_file_for_tests("t-reset", "LICENSE", b"new terms", None);
+        store::set_ref("t-reset", "refs/heads/fresh", root).unwrap();
+        let a = store::commit_file_for_tests("t-reset", "f", b"reset a", None);
+        let b = store::commit_file_for_tests("t-reset", "f", b"reset b", Some(a));
+        let branch = store::head_target("t-reset").unwrap();
+
+        let e = reset("t-reset", &bob, false, &root).unwrap_err();
+        assert!(e.contains("does not own repo t-reset"), "{e}");
+        let e = reset("t-reset", &bob, true, &root).unwrap_err();
+        assert!(e.contains("no operator's"), "an operator is not the owner here: {e}");
+        set_required_votes("t-reset", &alice, false, 1).unwrap();
+        let e = reset("t-reset", &alice, false, &root).unwrap_err();
+        assert!(e.contains("requires votes"), "{e}");
+        set_required_votes("t-reset", &alice, false, 0).unwrap();
+        assert!(reset("t-reset", &alice, false, &b).is_ok(), "the tip it has: nothing to do");
+        assert_eq!(store::get_ref("t-reset", &branch), Some(b));
+
+        assert_eq!(reset("t-reset", &alice, false, &root), Ok(2));
+        assert_eq!(store::get_ref("t-reset", &branch), Some(root));
+        assert!(store::get_object(&a).is_none() && store::get_object(&b).is_none());
+        assert_eq!(reset("t-reset", &alice, false, &root), Ok(0), "asked again, it is made already");
+
+        // A repo with no owner is an operator's, and no one else's.
+        create_repo("t-reset-own", &alice, false).unwrap();
+        let mut m = meta("t-reset-own").unwrap();
+        m.owner = None;
+        save_meta("t-reset-own", &m);
+        let root = store::commit_file_for_tests("t-reset-own", "LICENSE", b"new terms of its own", None);
+        store::set_ref("t-reset-own", "refs/heads/fresh", root).unwrap();
+        let old = store::commit_file_for_tests("t-reset-own", "f", b"reset own", None);
+        let e = reset("t-reset-own", &alice, false, &root).unwrap_err();
+        assert!(e.contains("has no owner"), "{e}");
+        assert_eq!(reset("t-reset-own", &alice, true, &root), Ok(1));
+        assert!(store::get_object(&old).is_none());
+    }
+
     #[test]
     fn a_ballot_waits_for_the_git_side_to_confirm_the_commit() {
         let git = Rc::new(Flaky::new());

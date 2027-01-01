@@ -22,6 +22,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("check_new_repo", AUTHORITY),
     ("create_repo", AUTHORITY),
     ("has_commit", AUTHORITY),
+    ("reset_history", AUTHORITY),
     ("standings", AUTHORITY),
     ("record_artifact", AUTHORITY),
     ("release_job", AUTHORITY),

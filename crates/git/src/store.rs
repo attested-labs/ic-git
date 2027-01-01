@@ -102,6 +102,72 @@ thread_local! {
         StableBTreeMap::init(crate::memory::get(crate::memory::MEM_WHOLE)),
     );
 
+    /// The commits withdrawn (`withdrawn`): history a repo's owner
+    /// replaced (reset.rs), which is read by no one from then on.
+    static WITHDRAWN: RefCell<StableBTreeMap<Oid, (), Memory>> = RefCell::new(
+        StableBTreeMap::init(crate::memory::get(crate::memory::MEM_WITHDRAWN)),
+    );
+
+    /// Whether any commit is withdrawn, once asked: most stores have
+    /// none, and a read then asks nothing more of stable memory.
+    static ANY_WITHDRAWN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+
+    /// Counts the withdrawals since this module was installed
+    /// (`withdrawals`). Heap state: a call waiting on another canister
+    /// does not outlive an upgrade.
+    static WITHDRAWALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+// --- withdrawn commits --------------------------------------------------------
+
+/// Is `oid` a withdrawn commit? One is in the store and is read by no
+/// one: `get_object_stored` answers as if it were not held, so no walk
+/// passes it, no pack carries it and no page shows it; its mark is not
+/// seen (`shown_whole`), so no push rests on it unread; and a push that
+/// brings it again is refused (pack.rs `reachable_in`). Its bytes stay
+/// where they were, for an operator's export alone: nothing is taken out
+/// of the store, since the marks of what is whole stand on that.
+///
+/// A commit is withdrawn by a reset of its repo's history (reset.rs),
+/// and only one that no ref of any repo reached once the reset was made.
+/// Trees and blobs are never withdrawn: they are shared with whatever
+/// replaced the history, and the id of one that is not is learned from a
+/// withdrawn commit or from its own bytes.
+pub fn withdrawn(oid: &Oid) -> bool {
+    let any = ANY_WITHDRAWN.with(|a| match a.get() {
+        Some(any) => any,
+        None => {
+            let any = WITHDRAWN.with(|w| !w.borrow().is_empty());
+            a.set(Some(any));
+            any
+        }
+    });
+    any && WITHDRAWN.with(|w| w.borrow().contains_key(oid))
+}
+
+/// Withdraw these commits (`withdrawn`). There is no way back.
+pub fn withdraw(commits: impl IntoIterator<Item = Oid>) {
+    WITHDRAWN.with(|w| {
+        let mut w = w.borrow_mut();
+        for oid in commits {
+            w.insert(oid, ());
+        }
+    });
+    ANY_WITHDRAWN.with(|a| a.set(None));
+    WITHDRAWALS.with(|n| n.set(n.get() + 1));
+}
+
+/// How many times commits have been withdrawn since this module was
+/// installed: a push checked before a withdrawal and applied after it
+/// may rest on what was withdrawn in between, and is told to come again
+/// (receive.rs `handle`).
+pub fn withdrawals() -> u64 {
+    WITHDRAWALS.with(|n| n.get())
+}
+
+/// How many commits are withdrawn.
+pub fn withdrawn_count() -> u64 {
+    WITHDRAWN.with(|w| w.borrow().len())
 }
 
 // --- objects ----------------------------------------------------------------
@@ -515,6 +581,10 @@ impl StoredObject {
 /// the type keeps it from a read it has made (pack::history_in).
 pub fn get_object_stored(oid: &Oid) -> Option<StoredObject> {
     let value = OBJECTS.with(|o| o.borrow().get(oid))?;
+    // A withdrawn commit is not held, to every reader (`withdrawn`).
+    if value.first() == Some(&(ObjectType::Commit as u8)) && withdrawn(oid) {
+        return None;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     LOADED.with(|l| l.set(l.get() + value.len() as u64));
     Some(stored_object(value))
@@ -592,6 +662,9 @@ pub fn shown_whole(oid: &Oid) -> Option<ObjectType> {
     match WHOLE.with(|w| w.borrow().get(oid))? {
         TREE_IN_FORM => Some(ObjectType::Tree),
         code if code == ObjectType::Tree as u8 => None,
+        // A withdrawn commit's mark is not seen: a walk that comes to it
+        // reads it, and finds it is not held (`withdrawn`).
+        code if code == ObjectType::Commit as u8 && withdrawn(oid) => None,
         code => ObjectType::from_pack_code(code),
     }
 }
@@ -616,6 +689,40 @@ pub fn show_whole(oid: &Oid, object_type: ObjectType) {
     WHOLE.with(|w| w.borrow_mut().insert(*oid, mark));
 }
 
+/// The commits and tags that are marked and that `kept` does not hold:
+/// the marks a withdrawal may leave wrong (reset.rs). A mark on a commit
+/// says the store holds everything it reaches, and that stops being so
+/// for a commit no ref reaches whose history is withdrawn under it: one
+/// a deleted branch left, a child of the old tip. `kept` is what every
+/// ref reaches, whose marks stay right; any other commit's or tag's is
+/// taken away (`unmark`), and the next walk that meets it reads it. A
+/// tree's mark and a blob's are of no commit, and stay. Every mark in
+/// the store is looked at, `work` asked at each.
+pub fn marks_outside(kept: &std::collections::BTreeSet<Oid>, work: &mut Work) -> Result<Vec<Oid>, String> {
+    WHOLE.with(|w| {
+        let mut out = Vec::new();
+        for e in w.borrow().iter() {
+            work(0)?;
+            let code = e.value();
+            if (code == ObjectType::Commit as u8 || code == ObjectType::Tag as u8) && !kept.contains(e.key()) {
+                out.push(*e.key());
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Take these marks away (`marks_outside`): each object is read again
+/// by the next walk that meets it, which is always right.
+pub fn unmark(oids: &[Oid]) {
+    WHOLE.with(|w| {
+        let mut w = w.borrow_mut();
+        for oid in oids {
+            w.remove(oid);
+        }
+    });
+}
+
 /// A mark as main made one of a tree before trees were held to git's
 /// form (tests): the tree's type code, for a tree nobody checked.
 #[cfg(test)]
@@ -630,8 +737,10 @@ pub fn marks_for_tests() -> Vec<(Oid, u8)> {
     WHOLE.with(|w| w.borrow().iter().map(|e| (*e.key(), e.value())).collect())
 }
 
+/// Does the store hold `oid`, for a reader? Not a withdrawn commit
+/// (`withdrawn`).
 pub fn has_object(oid: &Oid) -> bool {
-    OBJECTS.with(|o| o.borrow().contains_key(oid))
+    OBJECTS.with(|o| o.borrow().contains_key(oid)) && !withdrawn(oid)
 }
 
 // --- repos & refs -----------------------------------------------------------
@@ -826,6 +935,12 @@ pub fn list_refs(repo: &str) -> Vec<(String, Oid)> {
     })
 }
 
+/// Every ref of every repo, by its full key ("<repo>\0<refname>"): for
+/// the one walk that is of the whole store's history (reset.rs).
+pub fn all_refs() -> Vec<(String, Oid)> {
+    REFS.with(|r| r.borrow().iter().map(|e| (e.key().clone(), e.value())).collect())
+}
+
 // --- the move to the git canister (transfer.rs) -----------------------------
 //
 // Pages of each map in key order, and the writes that take a page in on
@@ -848,6 +963,11 @@ pub fn export_refs(after: Option<&String>, budget: usize) -> Vec<(String, Oid)> 
 
 pub fn export_objects(after: Option<&Oid>, budget: usize) -> Vec<(Oid, Vec<u8>)> {
     OBJECTS.with(|o| page(&o.borrow(), from(after), budget, |_| true, |_, v| 20 + v.len()))
+}
+
+/// The withdrawn commits as the export carries them (`withdrawn`).
+pub fn export_withdrawn(after: Option<&Oid>, budget: usize) -> Vec<Oid> {
+    WITHDRAWN.with(|w| page(&w.borrow(), from(after), budget, |_| true, |_, _| 20)).into_iter().map(|(k, ())| k).collect()
 }
 
 /// One object's stored value as the export carries it: for the slices of

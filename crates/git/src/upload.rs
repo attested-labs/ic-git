@@ -761,9 +761,17 @@ pub fn handle(done: Done) -> Vec<u8> {
     report
 }
 
+/// Everything held here, dropped: the parts, the walks and the staged
+/// tips of every repo. Commits were withdrawn (reset.rs), and a walk or
+/// a staged tip may rest on one: each upload is begun again, as one is
+/// after an upgrade.
+pub fn forget() {
+    STATE.with(|s| *s.borrow_mut() = State::default());
+}
+
 #[cfg(test)]
 pub(crate) fn clear_for_tests() {
-    STATE.with(|s| *s.borrow_mut() = State::default());
+    forget();
 }
 
 #[cfg(test)]

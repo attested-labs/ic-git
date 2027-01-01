@@ -110,7 +110,7 @@ type SiteHostCycles = record { repos : vec text };
 // The move to the git canister (docs/CANISTER_SPLIT.md, step 13): every
 // git-side record, in a fixed order, a page at a time, and the digest
 // each side computes over its copy.
-type Kind = variant { Repos; Refs; Objects; Tokens; Labels; Sites };
+type Kind = variant { Repos; Refs; Objects; Tokens; Labels; Sites; Withdrawn };
 // With offset: the next slice of the record at after, from that byte of
 // its value. An object too large for a page crosses in slices, a page
 // each (part: where the slice starts, and the value's whole length).
@@ -176,6 +176,7 @@ type DomainSeen = record { domain : text; at : DomainSite };
 type CheckNewRepo = record { name : text };
 type CreateRepo = record { name : text };
 type HasCommit = record { oid : blob; repo : text };
+type ResetHistory = record { repo : text; commit : blob };
 type Standings = record { repo : text; keys : vec text };
 type Standing = variant { Gone; Held; Deploy : nat32 };
 type RecordKind = variant { Site; Release : record { path : text } };
@@ -260,6 +261,7 @@ service : (InitArg) -> {
   check_new_repo : (CheckNewRepo) -> (ResultText);
   create_repo : (CreateRepo) -> (Result);
   has_commit : (HasCommit) -> (bool);
+  reset_history : (ResetHistory) -> (ResultPull);
   standings : (Standings) -> (vec Standing);
   record_artifact : (RecordArtifact) -> (ResultStaged);
   release_job : (ReleaseJob) -> (ResultStaged);

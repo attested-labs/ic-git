@@ -625,6 +625,54 @@ expect "  ...served as a site" "$(ic "$TEN" set_site '("e2e-doubled", "")')" 'Ok
 expect "  ...at the raw host" "$(curl -s "http://$HOST/site/e2e-doubled/")" '<h1>doubled</h1>'
 expect "  ...and refused at the verifying gateway, which has no entry for it" "$(curl -s -o /dev/null -w '%{http_code}' "http://$G.localhost:$PORT/site/e2e-doubled/")" '^5[0-9][0-9]$'
 
+section "a history replaced"
+# The deploy branch moves forward only, by a push. Its owner can set it
+# to a commit that does not descend from it (reset_history), and the
+# commits only the old branch reached are withdrawn: given to no one by
+# any id, and taken in no push (crates/git/src/reset.rs).
+ic "$TEN" create_repo '("e2e-reset")' >/dev/null
+RT=$(ic "$TEN" create_push_token '("e2e-reset", null, null)' | ok_text)
+RURL="http://ic:$RT@$HOST/e2e-reset.git"
+RW=$WORK/reset
+git init -q -b main "$RW"
+git -C "$RW" config user.name E2E
+git -C "$RW" config user.email e2e@local
+echo one >"$RW/f"; git -C "$RW" add f; git -C "$RW" commit -qm one
+echo two >"$RW/f"; git -C "$RW" commit -qam two
+ROLD1=$(git -C "$RW" rev-parse HEAD~1)
+ROLD2=$(git -C "$RW" rev-parse HEAD)
+expect "pushed, two commits" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" main 2>&1 || true)" 'new branch'
+git -C "$RW" checkout -q --orphan fresh
+echo 'new terms' >"$RW/LICENSE"; git -C "$RW" add LICENSE; git -C "$RW" commit -qm 'a new start'
+RNEW=$(git -C "$RW" rev-parse HEAD)
+expect "an unrelated root is refused on the deploy branch" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push --force "$RURL" fresh:main 2>&1 || true)" 'non-fast-forward'
+expect "  ...and taken on another" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" fresh 2>&1 || true)" 'new branch'
+expect "the old commit is read by its id" "$(ic anonymous get_object "(\"$ROLD2\")" --query)" 'opt blob'
+expect "a stranger resets nothing" "$(ic "$V2" reset_history "(\"e2e-reset\", \"$RNEW\")")" 'has no part in a repo named e2e-reset'
+expect "nor does an operator, of a repo with an owner" "$(ic "$OP" reset_history "(\"e2e-reset\", \"$RNEW\")")" 'does not own repo e2e-reset: its history is its owner'
+expect "nor anyone at the git canister itself" "$(call "$TEN" git reset_history "(record { repo = \"e2e-reset\"; commit = blob \"\\00\" })")" 'only the authority may call this'
+expect "a commit of another repo is not this one's" "$(ic "$TEN" reset_history "(\"e2e-reset\", \"$SHEAD\")")" 'is not a commit of e2e-reset'
+expect "the owner replaces the history: two commits withdrawn" "$(ic "$TEN" reset_history "(\"e2e-reset\", \"$RNEW\")")" 'Ok = 2 '
+expect "  ...asked again, it is made already" "$(ic "$TEN" reset_history "(\"e2e-reset\", \"$RNEW\")")" 'Ok = 0 '
+expect "  ...the branch is at the new root" "$(curl -s "http://$HOST/api/e2e-reset/refs")" "refs/heads/main\",\"oid\":\"$RNEW\""
+for old in "$ROLD1" "$ROLD2"; do
+  expect "  ...an old commit is given to no one by its id" "$(ic anonymous get_object "(\"$old\")" --query)" '^\(null\)$'
+  expect "  ...nor at /api" "$(curl -s -o /dev/null -w '%{http_code}' "http://$HOST/api/e2e-reset/commit/$old")" '^404$'
+done
+git clone -q "http://$HOST/e2e-reset.git" "$WORK/reset-clone" 2>/dev/null || true
+expect "  ...a clone is the new history alone" "$(git -C "$WORK/reset-clone" log --format=%H --all | sort -u | tr '\n' ' ')" "^$RNEW $"
+expect "  ...and git finds it whole" "$(git -C "$WORK/reset-clone" fsck 2>&1; echo "fsck $?")" '^fsck 0$'
+git init -q "$WORK/reset-want"
+refuse "  ...an old commit is not fetched by its id" "$(git -C "$WORK/reset-want" fetch "http://$HOST/e2e-reset.git" "$ROLD2" 2>&1; echo "fetch $?")" '^fetch 0$'
+OUT=$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" main:back 2>&1 || true)
+expect "  ...the old history pushed again is refused" "$(flat "$OUT")" 'remote rejected.*(was withdrawn|missing objects)'
+OUT=$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "http://ic:$ST@$HOST/e2e-super.git" main:back 2>&1 || true)
+expect "  ...under another repo too" "$(flat "$OUT")" 'remote rejected.*(was withdrawn|missing objects)'
+echo more >>"$RW/LICENSE"; git -C "$RW" commit -qam 'on the new start'
+expect "  ...and the branch goes on from the new root" "$(GIT_TERMINAL_PROMPT=0 git -C "$RW" push "$RURL" fresh:main 2>&1 || true)" 'fresh -> main'
+ic "$TEN" create_repo '("e2e-reset-voted")' >/dev/null
+expect "a repo that requires votes is not reset" "$(ic "$TEN" set_required_votes '("e2e-reset-voted", 1 : nat32)' >/dev/null; ic "$TEN" reset_history "(\"e2e-reset-voted\", \"$RNEW\")")" 'requires votes on its commits'
+
 section "operator guard"
 expect "tenant: evm_set_config refused" "$(ic "$TEN" evm_set_config '("x", "dfx_test_key", 11155111 : nat64, vec {})')" 'is not an operator'
 expect "tenant: evm_set_fee_fallback refused" "$(ic "$TEN" evm_set_fee_fallback '(opt record { max_fee_gwei = 50 : nat64; tip_gwei = 2 : nat64 })')" 'is not an operator'
@@ -1743,6 +1791,7 @@ same() { if [ "$1" = "$2" ]; then echo same; else printf 'differ: %s | %s' "$1" 
 expect "the copy lists the same repos" "$(same "$(call "$OP" copy list_repos --query)" "$(ic "$OP" list_repos --query)")" '^same$'
 expect "  ...the same refs" "$(same "$(call "$OP" copy list_refs '("e2e-app")' --query)" "$(ic "$OP" list_refs '("e2e-app")' --query)")" '^same$'
 expect "  ...the same objects" "$(same "$(call "$OP" copy get_object "(\"$A4\")" --query)" "$(ic "$OP" get_object "(\"$A4\")" --query)")" '^same$'
+expect "  ...and a withdrawn commit is withdrawn in the copy" "$(call "$OP" copy get_object "(\"$ROLD2\")" --query)" '^\(null\)$'
 expect "  ...the same push tokens" "$(same "$(call "$OP" copy list_push_tokens '("e2e-app")' --query)" "$(ic "$OP" list_push_tokens '("e2e-app")' --query)")" '^same$'
 expect "  ...and the same site config" "$(same "$(call "$OP" copy get_site '("e2e-app")' --query)" "$(ic "$OP" get_site '("e2e-app")' --query)")" '^same$'
 # The copy holds none of the mirrors, which the authority writes at the

@@ -168,6 +168,10 @@ messages! {
     /// before it ignores the field and answers for the whole store, and
     /// one from after refuses a message without it.
     HasCommit = "has_commit" -> bool { oid: Vec<u8>, repo: String }
+    /// `GitSide::reset_history` (2027-01); `commit` is the 20 bytes. A
+    /// git side from before it has no such method, and the authority's
+    /// ask goes unanswered.
+    ResetHistory = "reset_history" -> Result<u64, String> { repo: String, commit: Vec<u8> }
     /// `GitSide::standings` (2026-11). A git side from before it has no
     /// such method, and the authority's ask goes unanswered.
     Standings = "standings" -> Vec<Standing> { repo: String, keys: Vec<String> }

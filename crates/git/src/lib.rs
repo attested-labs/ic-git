@@ -26,6 +26,7 @@ pub mod pack;
 pub mod peer;
 pub mod pulls;
 pub mod receive;
+pub mod reset;
 pub mod signed_push;
 pub mod site;
 pub mod site_hosts;

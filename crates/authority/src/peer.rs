@@ -234,6 +234,10 @@ impl<T: Transport> GitSide for Git<T> {
         Box::pin(send(&self.transport, wire::HasCommit { oid: oid.as_slice().to_vec(), repo: repo.into() }))
     }
 
+    fn reset_history<'a>(&'a self, repo: &'a str, commit: &'a Oid) -> Fut<'a, Reply<Result<u64, String>>> {
+        Box::pin(send(&self.transport, wire::ResetHistory { repo: repo.into(), commit: commit.as_slice().to_vec() }))
+    }
+
     fn standings<'a>(&'a self, repo: &'a str, keys: Vec<String>) -> Fut<'a, Reply<Vec<Standing>>> {
         Box::pin(send(&self.transport, wire::Standings { repo: repo.into(), keys }))
     }
@@ -458,6 +462,11 @@ mod tests {
                 let m: wire::HasCommit = dec(arg);
                 let oid = Oid::try_from(m.oid.as_slice()).expect("20 bytes");
                 enc(GIT.has_commit(&m.repo, &oid).await.unwrap())
+            }
+            m if m == wire::ResetHistory::METHOD => {
+                let m: wire::ResetHistory = dec(arg);
+                let commit = Oid::try_from(m.commit.as_slice()).expect("20 bytes");
+                enc(GIT.reset_history(&m.repo, &commit).await.unwrap())
             }
             m if m == wire::Standings::METHOD => {
                 let m: wire::Standings = dec(arg);
