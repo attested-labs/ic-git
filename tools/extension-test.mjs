@@ -201,7 +201,9 @@ async function open({ mitm, mitmOrigin = GW, home, profile, extension = true } =
   // page's own text, whether injected code ran, and the badge.
   const state = async () => ({
     overlay: await evaluate("!!document.querySelector('ic-git-verifier')"),
-    text: await evaluate("document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 200) : ''"),
+    // Far enough to reach the console's list of repositories, which its
+    // script draws under a lead of a few lines.
+    text: await evaluate("document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 400) : ''"),
     pwned: await evaluate('window.__pwned || 0'),
     // The test's tab is the newest one (the first is the browser's own).
     badge: await evaluate('(async () => { const ts = await chrome.tabs.query({}); const text = await chrome.action.getBadgeText({ tabId: Math.max(...ts.map(t => t.id)) }); return text; })()', sw),
@@ -410,8 +412,12 @@ const homeAware = async () => (await (await fetch(CONSOLE)).text()).includes("co
     await b.press('Click again');
     await new Promise(r => setTimeout(r, 12_000));
     s = await b.state();
-    report('open anyway, second click: the page runs as served, injection included, and the badge keeps warning',
-      !s.overlay && s.pwned === 1 && /repositories/.test(s.text) && s.badge === '!', s);
+    // As served: the injected markup is in the document. The console pins
+    // its own scripts by hash in a meta policy, which the served page
+    // still carries, so the injected script is there and does not run.
+    const served = await b.evaluate("document.documentElement.innerHTML.includes('window.__pwned = 1')");
+    report('open anyway, second click: the page is the one served, injection included, under its own policy, and the badge keeps warning',
+      !s.overlay && served === true && s.pwned === 0 && /repositories/.test(s.text) && s.badge === '!', { served, ...s });
   } finally { await b.close(); }
 }
 

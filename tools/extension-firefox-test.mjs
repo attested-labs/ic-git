@@ -170,7 +170,9 @@ async function open({ rewrite = () => null, home = null, extension = true, also 
   };
   const state = async () => ({
     overlay: await evaluate("!!document.querySelector('ic-git-verifier')"),
-    text: await evaluate("document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 200) : ''"),
+    // Far enough to reach the console's list of repositories, which its
+    // script draws under a lead of a few lines.
+    text: await evaluate("document.body ? document.body.innerText.replace(/\\s+/g, ' ').slice(0, 400) : ''"),
     pwned: await evaluate('window.__pwned || 0'),
     loads,
     injected: log.filter(r => /evil\.js|tracker\.png/.test(r.path)).map(r => r.path),
@@ -600,7 +602,11 @@ const EVIL = '<!doctype html><html><head><title>ic-git</title><script>window.__p
     const control = await b.pressRisk();
     await sleep(12_000);
     s = await b.state();
-    report('...while on the git canister\'s host the same failure offers it, and it runs the page as served', control === 'pressed' && !s.overlay && s.pwned === 1, { control, ...s });
+    // As served: the hijacker's text shows and its image is asked for.
+    // Its script does not run, since the console pins its own scripts by
+    // hash in a meta policy the served page still carries.
+    report('...while on the git canister\'s host the same failure offers it, and it shows the page as served, under its own policy',
+      control === 'pressed' && !s.overlay && /HACKED/.test(s.text) && s.injected.some(u => u.endsWith('/tracker.png')) && s.pwned === 0, { control, ...s });
     await b.go(HOME, 15_000);
     s = await b.state();
     report('...and that tab\'s exception does not open the hijacked domain', s.overlay && s.pwned === 0 && !/HACKED/.test(s.text), s);
