@@ -115,6 +115,23 @@ the three is reset, and the store swept after. `ic-git#site` names
 `e20ace34...339f`), and `tools/verify.mjs ic-git index.html` VERIFIED
 at that commit.
 
+The other three followed in the first hours of 2027-01-02 UTC, each
+reset to `10d0729` by its owner and its record published at once:
+`ic-git-loader#site` (tx `0x11660a0c...7c5f`, block 12458930; the
+loader `4674e7bf...e8cc`), `ic-git-extension#site` (tx
+`0x1ddf63b0...d85a`, block 12458984; 0.9.0, `f0260f52...0628`) and
+`ic-git-extension-firefox#site` (tx `0x9cd7c349...3031`, block
+12459005; 0.9.0, `de42766a...7c7f`), each VERIFIED by
+`tools/verify.mjs`. The first two resets answered 0 and the last 290:
+the commits of the history before this one, withdrawn and erased. The
+store was then frozen and swept in one call: of 4,517 objects looked
+at, 526 kept and 3,991 erased, 24,129,522 bytes, and thawed. After:
+the old tips `0e2b5d2` and `4b8fb4c` answer 404 by their ids; each of
+the canister's eight repos clones whole and fsck-clean (ic-git and the
+three above 371 objects each, ic-vote 112); ic-git.com, the loader and
+ic-vote's site host served; `tools/verify.mjs` VERIFIED for ic-git and
+ic-vote.
+
 ## v0.3.30, both canisters -- 2026-12-22
 
 Both canisters from one tag, `0e2b5d2`, the merge of #297: the highs and

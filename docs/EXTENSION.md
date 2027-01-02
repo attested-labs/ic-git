@@ -1405,7 +1405,11 @@ within 30 minutes) and no longer every site ever visited; a known site
 host is asked for its state once a day. At install a tab still on its
 way to a covered domain is not reloaded, which left it blank. It asks
 for no new permission. The live suites passed against v0.3.30: Chrome
-79/79, Firefox 61/61.
+79/79, Firefox 61/61; and again, strict, on 2027-01-01 against v0.4.0
+and the console of `10d0729`, the same counts. Its record was published
+on 2027-01-02 from this repository's history, at the commit of v0.4.0;
+the packages are, file for file, those of the history before it. 0.7.0
+was never recorded.
 
 | Date | Package | Version | Commit | sha256 of SHA256SUMS | Registry tx | Chrome store id |
 |---|---|---|---|---|---|---|
@@ -1427,6 +1431,8 @@ for no new permission. The live suites passed against v0.3.30: Chrome
 | 2026-12-20 | Firefox (`ic-git-extension-firefox`) | 0.6.0 | `ec23b91ab9f9a672027fbcf1441d88e4bc1cae0b` | `aba87cc15782a5b78cfdc5b45436f857a98ee2843d008933d5107dfd9d98d492` | [`0x4cc2db30...a4c7`](https://sepolia.etherscan.io/tx/0x4cc2db30057b7e266fa6cf8a28b4db1fd435b08388e8b700e7c44f335f64a4c7) (Sepolia 12380033) | n/a |
 | 2026-12-23 | Chrome (`ic-git-extension`) | 0.8.0 | `4b8fb4c053766e0f4ad53842e589c7db2d76dafe` | `f21d5ed8d892fd83dba05d58cfa4bf8f14c5760cd4be3becfaa99dc2c622b3a3` | [`0xd35a5bd1...8861`](https://sepolia.etherscan.io/tx/0xd35a5bd1a76fcf774135ca140ed798fae33b77d3628804ada9ed5042e0518861) (Sepolia 12394492) | `fdcegfanhmpdnbcalfjdlboebhknkhco` |
 | 2026-12-23 | Firefox (`ic-git-extension-firefox`) | 0.8.0 | `4b8fb4c053766e0f4ad53842e589c7db2d76dafe` | `0305b5bf2f57844a69624a1e19db38315b5472477f7bffe36c03e62bccdfe551` | [`0x50d6cf54...4521`](https://sepolia.etherscan.io/tx/0x50d6cf54b48b63e846ebc93d02a82994ab109a6fb676f99409a1b3bbcb3e4521) (Sepolia 12394760) | n/a |
+| 2027-01-02 | Chrome (`ic-git-extension`) | 0.9.0 | `10d0729895156b9608d024a3690f0a4732d1b0c4` | `f0260f52156e32e658f8553a9d59b904eeea2411dec3449dfaf7ae3ed7820628` | [`0x1ddf63b0...d85a`](https://sepolia.etherscan.io/tx/0x1ddf63b0cdb13240f4086977bbce946d283ce3e8e492ea56a6eac4841adcd85a) (Sepolia 12458984) | `fdcegfanhmpdnbcalfjdlboebhknkhco` |
+| 2027-01-02 | Firefox (`ic-git-extension-firefox`) | 0.9.0 | `10d0729895156b9608d024a3690f0a4732d1b0c4` | `de42766a31c50c504944bce955e81ad24c74742cde22a810872b98887cc47c7f` | [`0x9cd7c349...3031`](https://sepolia.etherscan.io/tx/0x9cd7c349c8555b503136a8df7ccbf2d2cccbd6e0653a01523e81c24c17a63031) (Sepolia 12459005) | n/a |
 
 ## Next
 
